@@ -11,20 +11,79 @@ if (process.env.FRIENDSMEDICOS_TEST_DOCS) {
   app.setPath('documents', process.env.FRIENDSMEDICOS_TEST_DOCS);
 }
 
-// Initialize the SQLite database connection in the user data directory
-const dbPath = path.join(app.getPath('userData'), 'friendsmedicos_data.db');
-const db = new Database(dbPath);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
-
-let mainWindow;
-
 function getISTDateTimeString() {
   const utcDate = new Date();
   const istDate = new Date(utcDate.getTime() + (5.5 * 60 * 60 * 1000));
   const isoStr = istDate.toISOString();
   return isoStr.substring(0, 10) + ' ' + isoStr.substring(11, 19);
 }
+
+const MAX_DB_BACKUPS = 5;
+
+function backupDatabaseBeforeMigration(userDataDir, targetDbPath) {
+  try {
+    if (!fs.existsSync(targetDbPath) || fs.statSync(targetDbPath).size === 0) {
+      return;
+    }
+
+    const backupsDir = path.join(userDataDir, 'backups');
+    if (!fs.existsSync(backupsDir)) {
+      fs.mkdirSync(backupsDir, { recursive: true });
+    }
+
+    const safeVersion = String(app.getVersion() || '0.0.0').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const versionPrefix = `friendsmedicos_data_v${safeVersion}_`;
+    const existingFiles = fs.readdirSync(backupsDir);
+    const hasVersionBackup = existingFiles.some(
+      (file) => file.startsWith(versionPrefix) && file.endsWith('.db')
+    );
+
+    if (!hasVersionBackup) {
+      const dateStr = getISTDateTimeString().substring(0, 10);
+      const backupBase = path.join(backupsDir, `${versionPrefix}${dateStr}.db`);
+      fs.copyFileSync(targetDbPath, backupBase);
+      for (const sidecar of ['-wal', '-shm']) {
+        const srcSidecar = targetDbPath + sidecar;
+        if (fs.existsSync(srcSidecar)) {
+          fs.copyFileSync(srcSidecar, backupBase + sidecar);
+        }
+      }
+      console.log('Created pre-migration database backup:', backupBase);
+    }
+
+    // Prune older backup sets, keeping the latest MAX_DB_BACKUPS
+    const dbBackups = fs
+      .readdirSync(backupsDir)
+      .filter((file) => file.startsWith('friendsmedicos_data_v') && file.endsWith('.db'))
+      .map((file) => {
+        const fullPath = path.join(backupsDir, file);
+        return { fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+      })
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+    for (const stale of dbBackups.slice(MAX_DB_BACKUPS)) {
+      fs.unlinkSync(stale.fullPath);
+      for (const sidecar of ['-wal', '-shm']) {
+        const staleSidecar = stale.fullPath + sidecar;
+        if (fs.existsSync(staleSidecar)) {
+          fs.unlinkSync(staleSidecar);
+        }
+      }
+    }
+  } catch (err) {
+    console.error('Pre-migration database backup failed:', err);
+  }
+}
+
+// Initialize the SQLite database connection in the user data directory
+const userDataDir = app.getPath('userData');
+const dbPath = path.join(userDataDir, 'friendsmedicos_data.db');
+backupDatabaseBeforeMigration(userDataDir, dbPath);
+const db = new Database(dbPath);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+let mainWindow;
 
 // --- 1. DATABASE SCHEMA SETUP ---
 db.exec(`

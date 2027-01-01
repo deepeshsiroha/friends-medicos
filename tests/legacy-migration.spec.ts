@@ -165,5 +165,25 @@ test.describe('Legacy Client Dataset Compatibility', () => {
     expect(result.hasBuyingPrice).toBe(true);
     expect(result.hasBillId).toBe(true);
     expect(result.remainingIssues).toBe(1);
+
+    // Verify automatic pre-migration backup was created with the untouched legacy schema
+    const backupsDir = path.join(tempUserData, 'backups');
+    expect(fs.existsSync(backupsDir)).toBe(true);
+    const backupFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('friendsmedicos_data_v') && f.endsWith('.db'));
+    expect(backupFiles).toHaveLength(1);
+    const backupDbPath = path.join(backupsDir, backupFiles[0]);
+    const checkBackupScript = `
+      const Database = require(process.env.SQLITE_MODULE_PATH);
+      const db = new Database(process.env.BACKUP_DB_PATH, { readonly: true });
+      const invCols = db.prepare('PRAGMA table_info(inventory)').all().map(r => r.name);
+      console.log(JSON.stringify({ hasSellingPrice: invCols.includes('selling_price') }));
+      db.close();
+    `;
+    const checkBackupFile = path.join(tempRoot, 'check-backup.js');
+    fs.writeFileSync(checkBackupFile, checkBackupScript);
+    const backupOut = execFileSync(require('electron') as unknown as string, [checkBackupFile], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', BACKUP_DB_PATH: backupDbPath, SQLITE_MODULE_PATH: sqlitePath }
+    }).toString().trim();
+    expect(JSON.parse(backupOut).hasSellingPrice).toBe(false);
   });
 });
