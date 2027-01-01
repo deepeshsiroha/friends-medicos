@@ -583,17 +583,18 @@
     const doc = new jsPDF({ orientation: "landscape", format: "a5" });
     const formattedDate = formatDateIST(bill.bill_date || new Date(), true);
 
-    doc.setFont("helvetica", "bold"); doc.setFontSize(16);
-    doc.text($currentSettings.pharmacy_name ?? "Friends Medicos", 105, 12, { align: "center" });
-    doc.setFontSize(9); doc.setFont("helvetica", "normal");
-    doc.text($currentSettings.pharmacy_address ?? "Main Bazar, Narnaul, 123001 (Haryana)", 105, 17, { align: "center" });
-    doc.setFont("helvetica", "bold"); doc.text(`Contact: ${$currentSettings.pharmacy_contact ?? '+91 9999999999'}`, 105, 22, { align: "center" });
+    doc.setFont("helvetica", "bold"); doc.setFontSize(15);
+    doc.text($currentSettings.pharmacy_name ?? "Friends Medicos", 105, 10, { align: "center" });
+    doc.setFontSize(8.5); doc.setFont("helvetica", "normal");
+    doc.text($currentSettings.pharmacy_address ?? "Main Bazar, Narnaul, 123001 (Haryana)", 105, 14.5, { align: "center" });
+    doc.setFont("helvetica", "bold"); doc.text(`Contact: ${$currentSettings.pharmacy_contact ?? '+91 9999999999'}`, 105, 18.5, { align: "center" });
     
     let sub = [];
     if ($currentSettings.pharmacy_license) sub.push(`DL: ${$currentSettings.pharmacy_license}`);
     if ($currentSettings.pharmacy_gstin) sub.push(`GSTIN: ${$currentSettings.pharmacy_gstin}`);
     if (sub.length > 0) {
-      doc.setFont("helvetica", "normal"); doc.text(sub.join(' | '), 105, 26, { align: "center" });
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8);
+      doc.text(sub.join(' | '), 105, 22.5, { align: "center" });
     }
 
     // Draw Watermark (cache processed PNG data URL once per session to avoid per-bill pixel loop)
@@ -625,104 +626,114 @@
         }
       }
       if (cachedWatermarkDataUrl) {
-        const wmSize = 140;
-        doc.addImage(cachedWatermarkDataUrl, 'PNG', (210 - wmSize)/2, (148 - wmSize)/2 + 5, wmSize, wmSize);
+        const wmSize = 110;
+        doc.addImage(cachedWatermarkDataUrl, 'PNG', (210 - wmSize)/2, (148 - wmSize)/2 + 6, wmSize, wmSize);
       }
     } catch (err) {
       console.warn('Failed to add watermark to PDF', err);
     }
 
-    doc.setFont("helvetica", "bold"); doc.setFontSize(12);
-    doc.text("INVOICE RECEIPT", 105, 34, { align: "center" });
+    const drawTableHeader = (topY: number) => {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.line(15, topY, 195, topY);
+      doc.text("S.No.", 18, topY + 4.5);
+      doc.text("Item Description", 35, topY + 4.5);
+      doc.text("Qty", 125, topY + 4.5, { align: "center" });
+      doc.text("Unit Price (Rs.)", 155, topY + 4.5, { align: "right" });
+      doc.text("Total (Rs.)", 192, topY + 4.5, { align: "right" });
+      doc.line(15, topY + 6.5, 195, topY + 6.5);
+      doc.setFont("helvetica", "normal");
+      return topY + 11.5;
+    };
 
-    doc.setFontSize(9); doc.setFont("helvetica", "normal");
-    doc.rect(15, 38, 180, 18);
-    doc.text(`Patient Name: ${bill.patient_name}`, 18, 44);
-    doc.text(`Mobile Number: ${bill.patient_mobile}`, 18, 51);
-    doc.text(`Invoice No: INV-${bill.id}`, 192, 44, { align: "right" });
-    doc.text(`Date: ${formattedDate}`, 192, 51, { align: "right" });
+    doc.setFont("helvetica", "bold"); doc.setFontSize(10.5);
+    doc.text("INVOICE RECEIPT", 105, 29, { align: "center" });
 
-    let y = 69;
-    doc.setFont("helvetica", "bold");
-    doc.line(15, 57, 195, 57);
-    doc.text("S.No.", 18, 62);
-    doc.text("Item Description", 35, 62);
-    doc.text("Qty", 125, 62, { align: "center" });
-    doc.text("Unit Price (Rs.)", 155, 62, { align: "right" });
-    doc.text("Total (Rs.)", 192, 62, { align: "right" });
-    doc.line(15, 64, 195, 64);
+    doc.setFontSize(8.5); doc.setFont("helvetica", "normal");
+    doc.rect(15, 32, 180, 14);
+    doc.text(`Patient Name: ${bill.patient_name || ''}`, 18, 37.5);
+    doc.text(`Mobile Number: ${bill.patient_mobile || ''}`, 18, 42.5);
+    doc.text(`Invoice No: INV-${bill.id}`, 192, 37.5, { align: "right" });
+    doc.text(`Date: ${formattedDate}`, 192, 42.5, { align: "right" });
 
-    doc.setFont("helvetica", "normal");
+    let y = drawTableHeader(49);
+
     const items = bill.items || [];
+    const ROW_STEP = 5.5;
+    const LINE_WRAP_STEP = 4;
+    const MAX_ITEM_Y = 136;
+
     items.forEach((item: any, index: number) => {
-      if (y > 130) {
+      if (y > MAX_ITEM_Y) {
         doc.addPage();
-        y = 15;
-        doc.setFont("helvetica", "bold");
-        doc.line(15, y, 195, y);
-        doc.text("S.No.", 18, y + 5);
-        doc.text("Item Description", 35, y + 5);
-        doc.text("Qty", 125, y + 5, { align: "center" });
-        doc.text("Unit Price (Rs.)", 155, y + 5, { align: "right" });
-        doc.text("Total (Rs.)", 192, y + 5, { align: "right" });
-        doc.line(15, y + 7, 195, y + 7);
-        y += 12;
-        doc.setFont("helvetica", "normal");
+        y = drawTableHeader(14);
       }
 
-      const descriptionLines = doc.splitTextToSize(item.item_name || '', 75);
+      const descriptionLines = doc.splitTextToSize(item.item_name || '', 82);
       
       doc.text((index + 1).toString(), 18, y);
       doc.text(descriptionLines[0] || '', 35, y);
-      doc.text(item.qty.toString(), 125, y, { align: "center" });
+      doc.text(String(item.qty ?? ''), 125, y, { align: "center" });
       doc.text(parseFloat(item.unit_price).toFixed(2), 155, y, { align: "right" });
       doc.text(parseFloat(item.total).toFixed(2), 192, y, { align: "right" });
       
       for (let i = 1; i < descriptionLines.length; i++) {
-        y += 5;
-        if (y > 135) {
+        y += LINE_WRAP_STEP;
+        if (y > MAX_ITEM_Y) {
           doc.addPage();
-          y = 15;
-          doc.setFont("helvetica", "normal");
+          y = drawTableHeader(14);
         }
         doc.text(descriptionLines[i], 35, y);
       }
       
-      y += 8;
+      y += ROW_STEP;
     });
 
-    if (y > 115) {
+    // Footer block needs ~23mm below the divider line; A5 landscape height is 148mm
+    if (y > 119) {
       doc.addPage();
-      y = 15;
+      y = 18;
     }
 
-    doc.line(15, y - 2, 195, y - 2);
+    doc.line(15, y - 1.5, 195, y - 1.5);
 
-    y += 4;
+    doc.setFontSize(8.5); doc.setFont("helvetica", "normal");
+    y += 3.5;
     doc.text("Subtotal:", 145, y, { align: "right" });
     doc.text(`Rs. ${parseFloat(bill.subtotal).toFixed(2)}`, 192, y, { align: "right" });
 
-    y += 5;
+    y += 4.5;
     doc.text("Discount:", 145, y, { align: "right" });
     doc.text(`Rs. ${parseFloat(bill.discount).toFixed(2)}`, 192, y, { align: "right" });
 
-    y += 6;
-    doc.setFont("helvetica", "bold"); doc.setFontSize(10);
+    y += 5.5;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(9.5);
     doc.text("Grand Total:", 145, y, { align: "right" });
     doc.text(`Rs. ${parseFloat(bill.total).toFixed(2)}`, 192, y, { align: "right" });
 
-    doc.setFont("helvetica", "normal"); doc.setFontSize(8);
-    y += 5;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(7.5);
+    y += 4.5;
     const cgst = parseFloat(bill.cgst_total || 0).toFixed(2);
     const sgst = parseFloat(bill.sgst_total || 0).toFixed(2);
     doc.text(`(GST Inclusive - CGST: ${cgst} | SGST: ${sgst})`, 192, y, { align: "right" });
     doc.text(`Payment Mode: ${bill.payment_method} (${bill.payment_status})`, 15, y);
 
-    y += 12;
-    doc.setFontSize(9);
+    y += 8;
+    doc.setFontSize(8.5);
     doc.text(`Thank you for visiting ${$currentSettings.pharmacy_name ?? "Friends Medicos"}!`, 15, y);
     doc.text("Authorized Signature", 195, y, { align: "right" });
-    doc.line(160, y - 4, 195, y - 4);
+    doc.line(160, y - 3.5, 195, y - 3.5);
+
+    const totalPages = doc.getNumberOfPages();
+    if (totalPages > 1) {
+      doc.setFontSize(7);
+      doc.setFont("helvetica", "normal");
+      for (let p = 1; p <= totalPages; p++) {
+        doc.setPage(p);
+        doc.text(`Page ${p} of ${totalPages}`, 105, 144.5, { align: "center" });
+      }
+    }
 
     return doc;
   }
