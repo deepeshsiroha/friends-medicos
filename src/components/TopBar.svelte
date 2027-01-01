@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { sidebarOpen, currentSettings, globalEditRecordId } from '../store';
+  import { sidebarOpen, currentSettings } from '../store';
 
   function toggleDrawer() {
     sidebarOpen.update(v => !v);
@@ -15,10 +15,6 @@
         </svg>
     </button>
     <h1 id="app-title-header" style="margin:0; margin-left:16px; font-size: 20px; color: var(--primary); font-family: 'Outfit', sans-serif;">
-      {#if $globalEditRecordId}
-        FRIENDS MEDICOS (EDIT MODE)
-      {:else}
-        {$currentSettings.pharmacy_name ?? "FRIENDS MEDICOS PHARMACY"}
-      {/if}
+      {$currentSettings.pharmacy_name ?? "FRIENDS MEDICOS PHARMACY"}
     </h1>
 </div>

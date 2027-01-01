@@ -1,17 +1,15 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { 
-    activeTab, toastMessage, toastVisible, showToast, lowStockItems, currentSettings, 
+    activeTab, showToast, currentSettings, 
     stockRows, issueRows, billingHistory, 
-    editStockModalData, previewModalData, previewModalVisible, globalEditRecordId, basket,
-    sidebarOpen, nearExpiryItems, analyticsData, suppliersList, expensesList
+    analyticsData, suppliersList, expensesList
   } from './store';
 
   // Import layout components
   import Sidebar from './components/Sidebar.svelte';
   import TopBar from './components/TopBar.svelte';
   import Toast from './components/Toast.svelte';
-  import EditBanner from './components/EditBanner.svelte';
 
   // Import tab views
   import InventoryTab from './components/InventoryTab.svelte';
@@ -80,7 +78,8 @@
           ipcRenderer.send('get-bills');
           ipcRenderer.send('get-inventory'); // because stock might have decremented
           
-          // Trigger print event for BillingTab
+          // Trigger print & clear-form events for BillingTab only after save succeeds
+          window.dispatchEvent(new CustomEvent('bill-saved-clear-form'));
           window.dispatchEvent(new CustomEvent('auto-print-invoice-saved', { detail: response.id }));
         } else {
           alert("Error saving bill: " + response.error);
@@ -110,7 +109,6 @@
 
 <div class="main-viewport">
   <TopBar />
-  <EditBanner />
 
   {#if $activeTab === 'billing'}
     <BillingTab />

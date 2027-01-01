@@ -1,8 +1,50 @@
 import { writable, derived } from 'svelte/store';
 
 export const activeTab = writable<string>('billing');
-export const basket = writable<any[]>([]);
-export const globalEditRecordId = writable<number | null>(null);
+
+export const INVENTORY_CATEGORIES = [
+  'Tablet',
+  'Syrup',
+  'Powder',
+  'Ointment/Gel',
+  'Injection Vial',
+  'Injection Ampule',
+  'Liquid',
+  'Bolus',
+  'Syringe',
+  'Needle',
+  'IV Set',
+  'SV Set',
+  'Condom',
+  'Spray',
+  'Bandage',
+  'Band Aid'
+];
+
+export function getTodayIST(): string {
+  return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+}
+
+export function normalizeDateForInput(dateVal: string | undefined): string {
+  if (!dateVal) return '';
+  const trimmed = dateVal.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const ddmmyyyy = trimmed.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (ddmmyyyy) {
+    return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
+  }
+  return '';
+}
+
+export function formatDisplayDate(dateVal: string | undefined): string {
+  if (!dateVal) return '--';
+  const iso = normalizeDateForInput(dateVal);
+  if (iso) {
+    const [yyyy, mm, dd] = iso.split('-');
+    return `${dd}/${mm}/${yyyy}`;
+  }
+  return dateVal;
+}
 export const sidebarOpen = writable<boolean>(false);
 
 // Toast notification store
@@ -41,6 +83,11 @@ export interface StockRow {
   expiry_date?: string;
   issued_qty: number;
   remaining_qty: number;
+  unit_price?: number;
+  selling_price?: number;
+  mrp?: number;
+  gst_rate?: number;
+  supplier_id?: number | null;
   remarks?: string;
 }
 

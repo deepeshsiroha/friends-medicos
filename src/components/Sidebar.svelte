@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { activeTab, globalEditRecordId, sidebarOpen, lowStockItems, nearExpiryItems } from '../store';
+  import { activeTab, sidebarOpen, lowStockItems, nearExpiryItems } from '../store';
 
   let darkTheme = false;
 
@@ -30,7 +30,6 @@
     activeTab.set(tabName);
     sidebarOpen.set(false);
     
-    if (tabName === 'history') ipcRenderer.send('get-records');
     if (tabName === 'billing') {
       ipcRenderer.send('get-bills');
       ipcRenderer.send('get-inventory');

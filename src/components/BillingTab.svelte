@@ -68,6 +68,23 @@
   }
 
   function addInventoryItem(row: any) {
+    const existingIdx = billItems.findIndex(item => item.inventory_id === row.id);
+    if (existingIdx !== -1) {
+      const nextQty = billItems[existingIdx].qty + 1;
+      if (nextQty > row.remaining_qty) {
+        showToast(`Only ${row.remaining_qty} units of ${row.item_name} available in stock.`);
+        return;
+      }
+      billItems[existingIdx].qty = nextQty;
+      billItems[existingIdx].max_qty = row.remaining_qty;
+      billItems = [...billItems];
+      calculateTotals();
+      inventorySearchQuery = '';
+      showInventorySuggest = false;
+      showToast(`Updated ${row.item_name} qty to ${nextQty}`);
+      return;
+    }
+
     billItems = [
       ...billItems,
       {
@@ -95,47 +112,83 @@
     }
   };
 
+  const handleAutoPrintOnSave = (e: any) => {
+    const billId = e.detail;
+    ipcRenderer.send('get-bill-details', billId);
+  };
+
+  const handleBillSavedClearForm = () => {
+    clearForm();
+  };
+
+  const handleBillDetailsData = (event: any, res: any) => {
+    if (res.success && res.bill) {
+      const billWithItems = { ...res.bill, items: res.items || [] };
+      printInvoiceDirect(billWithItems);
+    }
+  };
+
   let unsubCustomerSearch: (() => void) | undefined;
+  let unsubBillDetails: (() => void) | undefined;
 
   onMount(() => {
     // Initial fetch for billing list
     ipcRenderer.send('get-bills');
     unsubCustomerSearch = ipcRenderer.on('customers-search-data', handleCustomerSearchData);
+    unsubBillDetails = ipcRenderer.on('bill-details-data', handleBillDetailsData);
+    window.addEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
+    window.addEventListener('bill-saved-clear-form', handleBillSavedClearForm);
   });
 
   onDestroy(() => {
     if (unsubCustomerSearch) unsubCustomerSearch();
+    if (unsubBillDetails) unsubBillDetails();
+    window.removeEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
+    window.removeEventListener('bill-saved-clear-form', handleBillSavedClearForm);
   });
   function calculateTotals() {
-    billCgstTotal = 0;
-    billSgstTotal = 0;
+    let rawCgstTotal = 0;
+    let rawSgstTotal = 0;
     billTotalCost = 0;
     billSubtotal = billItems.reduce((sum, item) => {
       item.total = item.qty * (parseFloat(item.unit_price) || 0);
       billTotalCost += item.qty * (parseFloat(item.buying_price) || 0);
-      
+
       const gstRate = item.gst_rate ?? 12.0;
       const taxAmount = item.total - (item.total / (1 + (gstRate / 100)));
       item.cgst_amount = taxAmount / 2;
       item.sgst_amount = taxAmount / 2;
-      
-      billCgstTotal += item.cgst_amount;
-      billSgstTotal += item.sgst_amount;
+
+      rawCgstTotal += item.cgst_amount;
+      rawSgstTotal += item.sgst_amount;
 
       return sum + item.total;
     }, 0);
-    
+
     if (discountMode === 'percent') {
-      billDiscount = parseFloat(((billSubtotal * discountPercent) / 100).toFixed(2)) || 0;
+      const clampedPct = Math.min(100, Math.max(0, parseFloat(discountPercent as any) || 0));
+      discountPercent = clampedPct;
+      billDiscount = parseFloat(((billSubtotal * clampedPct) / 100).toFixed(2)) || 0;
     } else {
+      const numericDiscount = parseFloat(billDiscount as any) || 0;
+      billDiscount = Math.min(billSubtotal, Math.max(0, numericDiscount));
       if (billSubtotal > 0) {
         discountPercent = parseFloat(((billDiscount / billSubtotal) * 100).toFixed(2)) || 0;
       } else {
         discountPercent = 0;
       }
     }
-    
+
     billTotal = Math.max(0, billSubtotal - (billDiscount || 0));
+
+    // Scale GST down proportionally when a bill-level discount is applied
+    const discountFactor = billSubtotal > 0 ? Math.max(0, billTotal / billSubtotal) : 1;
+    billItems.forEach((item) => {
+      item.cgst_amount = item.cgst_amount * discountFactor;
+      item.sgst_amount = item.sgst_amount * discountFactor;
+    });
+    billCgstTotal = rawCgstTotal * discountFactor;
+    billSgstTotal = rawSgstTotal * discountFactor;
   }
 
   function onDiscountPercentChange() {
@@ -148,6 +201,12 @@
 
   function onDiscountAmountChange() {
     discountMode = 'amount';
+    const numericDiscount = parseFloat(billDiscount as any) || 0;
+    if (numericDiscount < 0) {
+      billDiscount = 0;
+    } else if (numericDiscount > billSubtotal) {
+      billDiscount = parseFloat(billSubtotal.toFixed(2));
+    }
     if (billSubtotal > 0) {
       discountPercent = parseFloat(((billDiscount / billSubtotal) * 100).toFixed(2)) || 0;
     } else {
@@ -193,8 +252,16 @@
     calculateTotals();
   }
 
-  function updateItemQty(index: number, qty: number) {
-    if (qty < 1) return;
+  function updateItemQty(index: number, qty: number, inputEl?: HTMLInputElement) {
+    if (qty < 1) {
+      qty = 1;
+    }
+    const item = billItems[index];
+    if (item.inventory_id && item.max_qty && qty > item.max_qty) {
+      qty = item.max_qty;
+      showToast(`Only ${item.max_qty} units of ${item.item_name} available in stock.`);
+    }
+    if (inputEl) inputEl.value = String(qty);
     billItems[index].qty = qty;
     billItems = [...billItems];
     calculateTotals();
@@ -211,16 +278,19 @@
 
   function handleMobileInput(val: string) {
     if (val === '') return '';
-    let digits = val.replace(/[^\d+]/g, '');
-    if (digits === '+' || digits === '+9' || digits === '+91') return digits;
-    
-    if (digits.startsWith('+91')) {
-      digits = digits.substring(3);
-    } else if (digits.startsWith('91') && digits.length > 10) {
+    let cleaned = val.replace(/[^\d+]/g, '');
+    if (cleaned === '+' || cleaned === '+9' || cleaned === '+91') return cleaned;
+
+    // Strip repeated "+91" prefixes (e.g., pasting "+91..." into an auto-prefixed field)
+    while (cleaned.startsWith('+91')) {
+      cleaned = cleaned.substring(3);
+    }
+    let digits = cleaned.replace(/[^\d]/g, '');
+    while (digits.startsWith('91') && digits.length > 10) {
       digits = digits.substring(2);
     }
-    
-    digits = digits.replace(/[^\d]/g, '').substring(0, 10);
+
+    digits = digits.substring(0, 10);
     return '+91' + digits;
   }
 
@@ -268,7 +338,6 @@
     };
 
     ipcRenderer.send('save-bill', { bill, items: billItems });
-    clearForm();
   }
 
   function clearForm() {
@@ -502,7 +571,8 @@
     const mm = String(dateObj.getMonth() + 1).padStart(2, '0');
     const yyyy = dateObj.getFullYear();
     const dateStr = `${dd}-${mm}-${yyyy}`;
-    const patientCleanName = bill.patient_name.replace(/\s+/g, '_');
+    const rawPatientName = String(bill.patient_name || 'Walk-in').trim() || 'Walk-in';
+    const patientCleanName = rawPatientName.replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_').replace(/\s+/g, '_');
     const fileName = `Receipt_INV-${bill.id}_${patientCleanName}_${dateStr}.pdf`;
 
     ipcRenderer.send('save-pdf', {
@@ -511,28 +581,6 @@
       subFolder: 'Bills'
     });
   }
-
-  onMount(() => {
-    const handleAutoPrintOnSave = (e: any) => {
-      const billId = e.detail;
-      ipcRenderer.send('get-bill-details', billId);
-    };
-
-    const handleBillDetailsData = (event: any, res: any) => {
-      if (res.success && res.bill) {
-        const billWithItems = { ...res.bill, items: res.items || [] };
-        printInvoiceDirect(billWithItems);
-      }
-    };
-
-    window.addEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
-    const unsubBillDetails = ipcRenderer.on('bill-details-data', handleBillDetailsData);
-
-    return () => {
-      window.removeEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
-      if (unsubBillDetails) unsubBillDetails();
-    };
-  });
 
   function clickOutside(node: HTMLElement, callback: () => void) {
     const handleOutsideClick = (e: MouseEvent) => {
@@ -643,7 +691,7 @@
                             <tr style="border-bottom: 1px solid var(--border); height: 40px;">
                               <td style="padding: 5px 10px;">{item.item_name}</td>
                               <td style="padding: 5px 10px; text-align: center;">
-                                <input type="number" value={item.qty} min="1" on:input={(e) => updateItemQty(index, parseInt(e.currentTarget.value) || 1)}
+                                <input type="number" value={item.qty} min="1" max={item.inventory_id ? item.max_qty : undefined} on:input={(e) => updateItemQty(index, parseInt(e.currentTarget.value) || 1, e.currentTarget)}
                                   style="width: 50px; text-align: center; border: 1px solid var(--border); border-radius: 4px; padding: 2px; background: var(--bg); color: var(--text);" />
                               </td>
                               <td style="padding: 5px 10px; text-align: right; color: var(--text-muted); font-size: 12px; vertical-align: middle;">
@@ -663,7 +711,7 @@
                           {/each}
                           {#if billItems.length === 0}
                             <tr>
-                              <td colspan="5" style="padding: 20px; text-align: center; color: var(--text-muted);">
+                              <td colspan="6" style="padding: 20px; text-align: center; color: var(--text-muted);">
                                 No items added. Search stock or add a custom item.
                               </td>
                             </tr>
@@ -676,7 +724,7 @@
                 <div style="display: flex; gap: 8px; align-items: flex-end; border-top: 1px dashed var(--border); padding-top: 12px;">
                     <div class="form-group" style="flex: 2; margin-bottom: 0;">
                         <label for="bill-custom-desc" style="font-size: 11px;">Custom Description</label>
-                        <input type="text" id="bill-custom-desc" placeholder="e.g. Consultation Fee / ECG"
+                        <input type="text" id="bill-custom-desc" placeholder="e.g. Delivery Charge / Misc Item"
                             style="padding: 6px 10px; font-size: 12px;" bind:value={customDesc}>
                     </div>
                     <div class="form-group" style="flex: 0.5; margin-bottom: 0;">

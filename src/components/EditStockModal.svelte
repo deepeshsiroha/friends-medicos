@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { editStockModalData, showToast, suppliersList } from '../store';
+  import { editStockModalData, showToast, suppliersList, INVENTORY_CATEGORIES, normalizeDateForInput } from '../store';
 
   let id = 0;
   let name = '';
@@ -23,7 +23,7 @@
       category = $editStockModalData.category || 'Tablet';
       batch = $editStockModalData.batch_no || '';
       pharmacy = $editStockModalData.pharmacy_name || '';
-      receivedDate = $editStockModalData.received_date || '';
+      receivedDate = normalizeDateForInput($editStockModalData.received_date);
       expiry = $editStockModalData.expiry_date || '';
       qty = $editStockModalData.received_qty || 0;
       unitPrice = $editStockModalData.unit_price || 0;
@@ -32,6 +32,13 @@
       gstRate = $editStockModalData.gst_rate ?? 12.0;
       supplierId = $editStockModalData.supplier_id || 0;
       remarks = $editStockModalData.remarks || '';
+    }
+  }
+
+  function handleSupplierChange() {
+    if (supplierId > 0) {
+      const matched = $suppliersList.find((s: any) => s.id === supplierId);
+      if (matched) pharmacy = matched.name;
     }
   }
 
@@ -102,12 +109,9 @@
                   <div class="form-group" style="flex:1; margin-bottom:0;">
                       <label for="edit-stock-category">Category</label>
                       <select id="edit-stock-category" bind:value={category} style="padding:8px 12px; border:1px solid var(--border); border-radius:4px; height: 35px;">
-                          <option value="Tablet">Tablet</option>
-                          <option value="Syrup">Syrup</option>
-                          <option value="Powder">Powder</option>
-                          <option value="Ointment/Gel">Ointment/Gel</option>
-                          <option value="Injection Vial">Injection Vial</option>
-                          <option value="Injection Ampule">Injection Ampule</option>
+                          {#each INVENTORY_CATEGORIES as cat}
+                              <option value={cat}>{cat}</option>
+                          {/each}
                       </select>
                   </div>
               </div>
@@ -118,7 +122,7 @@
                   </div>
                   <div class="form-group" style="flex:1; margin-bottom:0;">
                       <label for="edit-stock-supplier">Distributor / Supplier</label>
-                      <select id="edit-stock-supplier" bind:value={supplierId} style="padding:8px 12px; border:1px solid var(--border); border-radius:4px; height: 35px; width: 100%;">
+                      <select id="edit-stock-supplier" bind:value={supplierId} on:change={handleSupplierChange} style="padding:8px 12px; border:1px solid var(--border); border-radius:4px; height: 35px; width: 100%;">
                           <option value={0}>-- No Supplier --</option>
                           {#each $suppliersList as supplier}
                               <option value={supplier.id}>{supplier.name}</option>

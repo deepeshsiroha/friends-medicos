@@ -3,9 +3,19 @@ const path = require('path');
 const fs = require('fs');
 const Database = require('better-sqlite3');
 
+// Allow tests to isolate database and exported documents in temp directories
+if (process.env.FRIENDSMEDICOS_TEST_USER_DATA) {
+  app.setPath('userData', process.env.FRIENDSMEDICOS_TEST_USER_DATA);
+}
+if (process.env.FRIENDSMEDICOS_TEST_DOCS) {
+  app.setPath('documents', process.env.FRIENDSMEDICOS_TEST_DOCS);
+}
+
 // Initialize the SQLite database connection in the user data directory
 const dbPath = path.join(app.getPath('userData'), 'friendsmedicos_data.db');
 const db = new Database(dbPath);
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
 
 let mainWindow;
 
@@ -39,6 +49,7 @@ db.exec(`
     issued_qty INTEGER DEFAULT 0,
     remaining_qty INTEGER,
     unit_price REAL NOT NULL,
+    selling_price REAL DEFAULT 0.0,
     mrp REAL,
     supplier_id INTEGER,
     gst_rate REAL DEFAULT 12.0,
@@ -76,13 +87,28 @@ db.exec(`
     FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
   );
 
+  CREATE TABLE IF NOT EXISTS supplier_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    supplier_id INTEGER NOT NULL,
+    transaction_date TEXT NOT NULL,
+    type TEXT NOT NULL,
+    amount REAL NOT NULL,
+    remarks TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY(supplier_id) REFERENCES suppliers(id)
+  );
+
   CREATE TABLE IF NOT EXISTS inventory_issues (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     inventory_id INTEGER,
+    bill_id INTEGER,
+    consultation_id INTEGER,
     item_name TEXT,
     issued_to_mobile TEXT,
     issued_to_name TEXT,
     issued_qty INTEGER,
+    returned_qty INTEGER DEFAULT 0,
+    return_date TEXT,
     issue_date DATETIME DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -113,6 +139,7 @@ db.exec(`
     item_name TEXT NOT NULL,
     qty INTEGER NOT NULL,
     unit_price REAL NOT NULL,
+    buying_price REAL,
     total REAL NOT NULL,
     cgst_amount REAL DEFAULT 0,
     sgst_amount REAL DEFAULT 0,
@@ -174,6 +201,42 @@ try {
   // column already exists, safe to ignore
 }
 
+// Additional startup schema migrations (moved out of createWindow)
+const startupMigrations = [
+  'ALTER TABLE inventory ADD COLUMN gst_rate REAL DEFAULT 12.0;',
+  'ALTER TABLE inventory ADD COLUMN supplier_id INTEGER;',
+  'ALTER TABLE inventory ADD COLUMN mrp REAL;',
+  'ALTER TABLE inventory ADD COLUMN selling_price REAL DEFAULT 0.0;',
+  'ALTER TABLE bills ADD COLUMN cgst_total REAL DEFAULT 0;',
+  'ALTER TABLE bills ADD COLUMN sgst_total REAL DEFAULT 0;',
+  'ALTER TABLE bill_items ADD COLUMN cgst_amount REAL DEFAULT 0;',
+  'ALTER TABLE bill_items ADD COLUMN sgst_amount REAL DEFAULT 0;',
+  'ALTER TABLE bill_items ADD COLUMN buying_price REAL;',
+  'ALTER TABLE inventory_issues ADD COLUMN bill_id INTEGER;',
+];
+for (const sql of startupMigrations) {
+  try {
+    db.exec(sql);
+  } catch (e) {
+    // column already exists, safe to ignore
+  }
+}
+
+db.exec('CREATE INDEX IF NOT EXISTS idx_inventory_issues_bill_id ON inventory_issues(bill_id);');
+
+// One-time backfill of buying_price snapshot for existing stock-linked bill items
+try {
+  db.exec(`
+    UPDATE bill_items
+    SET buying_price = (SELECT unit_price FROM inventory WHERE inventory.id = bill_items.inventory_id)
+    WHERE buying_price IS NULL
+      AND inventory_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM inventory WHERE inventory.id = bill_items.inventory_id);
+  `);
+} catch (e) {
+  console.error('Failed to backfill bill_items.buying_price:', e);
+}
+
 // Seed default settings if empty
 try {
   const configCount = db.prepare('SELECT COUNT(*) as count FROM settings').get().count;
@@ -206,19 +269,6 @@ function createWindow() {
     console.log(`[FRONTEND CONSOLE] ${message} (line ${line})`);
   });
 
-  // Run simple migrations for new columns
-  try { db.exec("ALTER TABLE inventory ADD COLUMN gst_rate REAL DEFAULT 12.0;"); } catch (e) {}
-  try { db.exec("ALTER TABLE inventory ADD COLUMN supplier_id INTEGER;"); } catch (e) {}
-  try { db.exec("ALTER TABLE inventory ADD COLUMN mrp REAL;"); } catch (e) {}
-  try { db.exec("ALTER TABLE inventory ADD COLUMN selling_price REAL DEFAULT 0.0;"); } catch (e) {}
-
-  try { db.exec("ALTER TABLE bills ADD COLUMN cgst_total REAL DEFAULT 0;"); } catch (e) {}
-  try { db.exec("ALTER TABLE bills ADD COLUMN sgst_total REAL DEFAULT 0;"); } catch (e) {}
-
-  try { db.exec("ALTER TABLE bill_items ADD COLUMN cgst_amount REAL DEFAULT 0;"); } catch (e) {}
-  try { db.exec("ALTER TABLE bill_items ADD COLUMN sgst_amount REAL DEFAULT 0;"); } catch (e) {}
-  try { db.exec("ALTER TABLE bill_items ADD COLUMN inventory_id INTEGER;"); } catch (e) {}
-
   const isDev = process.env.NODE_ENV === 'development';
   if (isDev) {
     mainWindow.webContents.openDevTools();
@@ -238,16 +288,6 @@ function setupApplicationMenu() {
     {
       label: 'File',
       submenu: [
-        {
-          label: 'Open Prescriptions Folder',
-          click() {
-            const folderPath = path.join(app.getPath('documents'), 'FriendsMedicos', 'Prescriptions');
-            if (!fs.existsSync(folderPath)) {
-              fs.mkdirSync(folderPath, { recursive: true });
-            }
-            shell.openPath(folderPath).catch(err => console.error(err));
-          }
-        },
         {
           label: 'Open Bills Folder',
           click() {
@@ -338,13 +378,24 @@ ipcMain.on('save-bill', (event, { bill, items, editBillId }) => {
   `);
 
   const insertItem = db.prepare(`
-    INSERT INTO bill_items (bill_id, item_name, qty, unit_price, total, cgst_amount, sgst_amount, inventory_id) 
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO bill_items (bill_id, item_name, qty, unit_price, buying_price, total, cgst_amount, sgst_amount, inventory_id) 
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
   const deleteItems = db.prepare(`DELETE FROM bill_items WHERE bill_id = ?`);
+  const getInventoryRow = db.prepare(`SELECT id, item_name, unit_price, remaining_qty FROM inventory WHERE id = ?`);
   const updateInventory = db.prepare(`UPDATE inventory SET issued_qty = issued_qty + ?, remaining_qty = remaining_qty - ? WHERE id = ?`);
-  const logIssue = db.prepare(`INSERT INTO inventory_issues (inventory_id, item_name, issued_to_mobile, issued_to_name, issued_qty, issue_date) VALUES (?, ?, ?, ?, ?, ?)`);
+  const logIssue = db.prepare(`INSERT INTO inventory_issues (inventory_id, bill_id, item_name, issued_to_mobile, issued_to_name, issued_qty, issue_date) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+
+  const deleteIssuesByBillId = db.prepare(`DELETE FROM inventory_issues WHERE bill_id = ?`);
+  const deleteLegacyIssue = db.prepare(`
+    DELETE FROM inventory_issues
+    WHERE rowid IN (
+      SELECT rowid FROM inventory_issues
+      WHERE bill_id IS NULL AND inventory_id = ? AND issued_qty = ? AND issued_to_mobile = ? AND issued_to_name = ?
+      LIMIT 1
+    )
+  `);
 
   const updateCustomer = db.prepare(`
     INSERT INTO customers (mobile, name, total_visits, total_spent, last_visit)
@@ -356,24 +407,61 @@ ipcMain.on('save-bill', (event, { bill, items, editBillId }) => {
       last_visit = excluded.last_visit
   `);
 
+  const decrementCustomerVisit = db.prepare(`
+    UPDATE customers
+    SET total_visits = MAX(0, total_visits - 1),
+        total_spent = MAX(0, total_spent - ?)
+    WHERE mobile = ?
+  `);
+
+  const adjustCustomerSpend = db.prepare(`
+    UPDATE customers
+    SET name = ?,
+        total_spent = MAX(0, total_spent - ? + ?),
+        last_visit = ?
+    WHERE mobile = ?
+  `);
+
   const executeTransaction = db.transaction(() => {
     let billId = editBillId;
     const nowStr = getISTDateTimeString();
 
     if (editBillId) {
+      const oldBill = db.prepare('SELECT * FROM bills WHERE id = ?').get(editBillId);
       // Restore inventory from previous items before updating
       const oldItems = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(editBillId);
       for (const old of oldItems) {
         if (old.inventory_id) {
-          db.prepare(`UPDATE inventory SET issued_qty = issued_qty - ?, remaining_qty = remaining_qty + ? WHERE id = ?`).run(old.qty, old.qty, old.inventory_id);
-          db.prepare(`DELETE FROM inventory_issues WHERE inventory_id = ? AND issued_qty = ? AND issued_to_mobile = ? AND issued_to_name = ?`).run(old.inventory_id, old.qty, bill.patient_mobile, bill.patient_name);
+          db.prepare(`UPDATE inventory SET issued_qty = MAX(0, issued_qty - ?), remaining_qty = remaining_qty + ? WHERE id = ?`).run(old.qty, old.qty, old.inventory_id);
         }
       }
+      const deletedCount = deleteIssuesByBillId.run(editBillId).changes;
+      if (deletedCount === 0 && oldBill) {
+        for (const old of oldItems) {
+          if (old.inventory_id) {
+            deleteLegacyIssue.run(old.inventory_id, old.qty, oldBill.patient_mobile, oldBill.patient_name);
+          }
+        }
+      }
+
       updateBill.run(
         bill.patient_mobile, bill.patient_name, bill.subtotal, bill.discount || 0,
         bill.total, bill.cgst_total || 0, bill.sgst_total || 0, bill.payment_method, bill.payment_status, bill.remarks || '', editBillId
       );
       deleteItems.run(editBillId);
+
+      if (oldBill) {
+        if (oldBill.patient_mobile === bill.patient_mobile && bill.patient_mobile) {
+          adjustCustomerSpend.run(bill.patient_name, oldBill.total || 0, bill.total || 0, nowStr, bill.patient_mobile);
+        } else {
+          if (oldBill.patient_mobile) {
+            decrementCustomerVisit.run(oldBill.total || 0, oldBill.patient_mobile);
+          }
+          if (bill.patient_mobile) {
+            updateCustomer.run(bill.patient_mobile, bill.patient_name, bill.total, nowStr);
+          }
+        }
+      }
     } else {
       const info = insertBill.run(
         bill.consultation_id || null,
@@ -390,19 +478,29 @@ ipcMain.on('save-bill', (event, { bill, items, editBillId }) => {
         nowStr
       );
       billId = info.lastInsertRowid;
-    }
 
-    // Always update customer stats for new bills (for edits, we could calculate diffs, but this is simpler for now)
-    if (!editBillId && bill.patient_mobile) {
-      updateCustomer.run(bill.patient_mobile, bill.patient_name, bill.total, nowStr);
+      if (bill.patient_mobile) {
+        updateCustomer.run(bill.patient_mobile, bill.patient_name, bill.total, nowStr);
+      }
     }
 
     const issueDate = getISTDateTimeString();
     for (const item of items) {
-      insertItem.run(billId, item.item_name, item.qty, item.unit_price, item.total, item.cgst_amount || 0, item.sgst_amount || 0, item.inventory_id || null);
+      let buyingPrice = parseFloat(item.buying_price) || 0;
+      if (item.inventory_id) {
+        const invRow = getInventoryRow.get(item.inventory_id);
+        if (!invRow) {
+          throw new Error(`Stock batch not found for "${item.item_name}". Please refresh inventory.`);
+        }
+        if (invRow.remaining_qty < item.qty) {
+          throw new Error(`Insufficient stock for "${invRow.item_name}". Available: ${invRow.remaining_qty}, requested: ${item.qty}.`);
+        }
+        buyingPrice = invRow.unit_price || 0;
+      }
+      insertItem.run(billId, item.item_name, item.qty, item.unit_price, buyingPrice, item.total, item.cgst_amount || 0, item.sgst_amount || 0, item.inventory_id || null);
       if (item.inventory_id) {
         updateInventory.run(item.qty, item.qty, item.inventory_id);
-        logIssue.run(item.inventory_id, item.item_name, bill.patient_mobile, bill.patient_name, item.qty, issueDate);
+        logIssue.run(item.inventory_id, billId, item.item_name, bill.patient_mobile, bill.patient_name, item.qty, issueDate);
       }
     }
     return billId;
@@ -445,16 +543,7 @@ ipcMain.on('get-bill-details', (event, id) => {
   }
 });
 
-ipcMain.on('toggle-payment-status', (event, id, currentStatus) => {
-  const newStatus = currentStatus === 'Paid' ? 'Unpaid' : 'Paid';
-  try {
-    db.prepare('UPDATE bills SET payment_status = ? WHERE id = ?').run(newStatus, id);
-    event.reply('bill-payment-toggled', { success: true, id: id, newStatus: newStatus });
-  } catch (err) {
-    console.error("Failed to toggle payment status:", err);
-    event.reply('bill-payment-toggled', { success: false, error: err.message });
-  }
-});ipcMain.on('search-bills', (event, term) => {
+ipcMain.on('search-bills', (event, term) => {
   try {
     const bills = db.prepare(`
       SELECT * FROM bills 
@@ -477,11 +566,28 @@ ipcMain.on('delete-bill', (event, billId) => {
     const oldItems = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(billId);
     for (const old of oldItems) {
       if (old.inventory_id) {
-        db.prepare(`UPDATE inventory SET issued_qty = issued_qty - ?, remaining_qty = remaining_qty + ? WHERE id = ?`).run(old.qty, old.qty, old.inventory_id);
-        if (bill) {
-          db.prepare(`DELETE FROM inventory_issues WHERE inventory_id = ? AND issued_qty = ? AND issued_to_mobile = ? AND issued_to_name = ?`).run(old.inventory_id, old.qty, bill.patient_mobile, bill.patient_name);
+        db.prepare(`UPDATE inventory SET issued_qty = MAX(0, issued_qty - ?), remaining_qty = remaining_qty + ? WHERE id = ?`).run(old.qty, old.qty, old.inventory_id);
+      }
+    }
+    const deletedIssues = db.prepare('DELETE FROM inventory_issues WHERE bill_id = ?').run(billId).changes;
+    if (deletedIssues === 0 && bill) {
+      const deleteLegacyIssue = db.prepare(`
+        DELETE FROM inventory_issues
+        WHERE rowid IN (
+          SELECT rowid FROM inventory_issues
+          WHERE bill_id IS NULL AND inventory_id = ? AND issued_qty = ? AND issued_to_mobile = ? AND issued_to_name = ?
+          LIMIT 1
+        )
+      `);
+      for (const old of oldItems) {
+        if (old.inventory_id) {
+          deleteLegacyIssue.run(old.inventory_id, old.qty, bill.patient_mobile, bill.patient_name);
         }
       }
+    }
+    if (bill && bill.patient_mobile) {
+      db.prepare('UPDATE customers SET total_visits = MAX(0, total_visits - 1), total_spent = MAX(0, total_spent - ?) WHERE mobile = ?')
+        .run(bill.total || 0, bill.patient_mobile);
     }
     db.prepare('DELETE FROM bill_items WHERE bill_id = ?').run(billId);
     db.prepare('DELETE FROM bills WHERE id = ?').run(billId);
@@ -525,7 +631,6 @@ function cleanupExpiredStock() {
       const limitDate = `${yyyy}-${mm}-${dd}`;
       
       db.prepare("DELETE FROM inventory WHERE expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date < ?").run(limitDate);
-      db.prepare("DELETE FROM inventory_issues WHERE inventory_id NOT IN (SELECT id FROM inventory)").run();
     }
   } catch (err) {
     console.error("Failed to auto-delete expired inventory:", err);
@@ -590,44 +695,6 @@ ipcMain.on('delete-stock', (event, id) => {
   event.reply('inventory-data', rows, issueLogs);
 });
 
-ipcMain.on('search-stock-items', (event, payload) => {
-  let term = '';
-  let category = '';
-  if (typeof payload === 'string') {
-    term = payload;
-  } else {
-    term = payload.term || '';
-    category = payload.category || '';
-  }
-
-  let rows;
-  if (category) {
-    if (category === 'Injection') {
-      rows = db.prepare(`
-        SELECT * FROM inventory 
-        WHERE item_name LIKE ? AND remaining_qty > 0 AND (category = 'Injection Vial' OR category = 'Injection Ampule') 
-        ORDER BY expiry_date ASC LIMIT 8
-      `).all(`%${term}%`);
-    } else {
-      rows = db.prepare(`
-        SELECT * FROM inventory 
-        WHERE item_name LIKE ? AND remaining_qty > 0 AND category = ? 
-        ORDER BY expiry_date ASC LIMIT 8
-      `).all(`%${term}%`, category);
-    }
-  } else {
-    rows = db.prepare(`
-      SELECT * FROM inventory 
-      WHERE item_name LIKE ? AND remaining_qty > 0 
-      ORDER BY expiry_date ASC LIMIT 8
-    `).all(`%${term}%`);
-  }
-  event.reply('stock-suggestions', rows);
-});
-
-// --- 4. RECORDS LOG CHANNELS ---
-
-
 // --- 4.5. SETTINGS CHANNELS ---
 ipcMain.on('get-settings', (event) => {
   const rows = db.prepare('SELECT * FROM settings').all();
@@ -656,8 +723,6 @@ ipcMain.on('save-settings', (event, config) => {
 
 
 // --- 5. STABLE PRINTER CONTROLLER ENGINE ---
-let activePrintWorkerWindow = null;
-
 function getDocumentFolder(folder) {
   const folderPath = path.join(app.getPath('documents'), 'FriendsMedicos', folder);
   if (!fs.existsSync(folderPath)) {
@@ -666,9 +731,24 @@ function getDocumentFolder(folder) {
   return folderPath;
 }
 
+const ALLOWED_PDF_SUBFOLDERS = new Set(['Bills']);
+
 ipcMain.on('save-pdf', (event, { fileName, pdfData, subFolder }) => {
-  const folderPath = getDocumentFolder(subFolder || 'Prescriptions');
-  const filePath = path.join(folderPath, fileName);
+  const safeSubFolder = ALLOWED_PDF_SUBFOLDERS.has(subFolder) ? subFolder : 'Bills';
+  const folderPath = path.resolve(getDocumentFolder(safeSubFolder));
+
+  const baseName = path.basename(String(fileName || ''));
+  const sanitizedName = baseName.replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_').trim();
+  if (!sanitizedName || sanitizedName === '.' || sanitizedName === '..' || !sanitizedName.toLowerCase().endsWith('.pdf')) {
+    console.error("Rejected invalid PDF filename:", fileName);
+    return;
+  }
+
+  const filePath = path.resolve(folderPath, sanitizedName);
+  if (!filePath.startsWith(folderPath + path.sep)) {
+    console.error("Rejected PDF path outside document folder:", filePath);
+    return;
+  }
 
   // 1. Save PDF file background asset directly to disk for backup storage tracking
   fs.writeFile(filePath, Buffer.from(pdfData), (err) => {
@@ -679,10 +759,12 @@ ipcMain.on('save-pdf', (event, { fileName, pdfData, subFolder }) => {
     console.log("PDF written to disk storage successfully:", filePath);
 
     // 2. Open the PDF file directly with the system's default PDF viewer (e.g. Edge, Chrome, or Adobe Reader)
-    // This allows the user to see the beautifully compiled PDF and print it using the native system dialog with 100% correct layout and scaling.
-    shell.openPath(filePath).catch((err) => {
-      console.error("Failed to open PDF file:", err);
-    });
+    // Skip spawning external viewers during automated tests
+    if (process.env.NODE_ENV !== 'test') {
+      shell.openPath(filePath).catch((err) => {
+        console.error("Failed to open PDF file:", err);
+      });
+    }
   });
 });
 
@@ -690,7 +772,7 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
-// --- OPD REGISTER ---
+// --- ANALYTICS ---
 
 ipcMain.on('get-analytics-data', (event) => {
   try {
@@ -714,9 +796,11 @@ ipcMain.on('get-analytics-data', (event) => {
     
     let todayCash = 0;
     let todayUpi = 0;
+    let todayCard = 0;
     todayPaymentRows.forEach(row => {
-      if (row.payment_method === 'Cash') todayCash = row.total || 0;
-      if (row.payment_method === 'UPI / GPay' || row.payment_method === 'UPI' || row.payment_method === 'Online' || row.payment_method === 'Card') todayUpi += row.total || 0;
+      if (row.payment_method === 'Cash') todayCash += row.total || 0;
+      else if (row.payment_method === 'UPI / GPay' || row.payment_method === 'UPI' || row.payment_method === 'Online') todayUpi += row.total || 0;
+      else if (row.payment_method === 'Card') todayCard += row.total || 0;
     });
 
     // 2. Outstanding Dues (Unpaid Bills)
@@ -817,12 +901,12 @@ ipcMain.on('get-analytics-data', (event) => {
     const totalVisits = totalVisitsRow ? (totalVisitsRow.count || 0) : 0;
 
     // 12. Profit Calculations
-    // Today's COGS
+    // Today's COGS (uses snapshotted buying_price, falls back to inventory.unit_price)
     const todayCogsRow = db.prepare(`
-      SELECT SUM(bi.qty * i.unit_price) as cogs
+      SELECT SUM(bi.qty * COALESCE(bi.buying_price, i.unit_price, 0)) as cogs
       FROM bill_items bi
       JOIN bills b ON bi.bill_id = b.id
-      JOIN inventory i ON bi.inventory_id = i.id
+      LEFT JOIN inventory i ON bi.inventory_id = i.id
       WHERE date(b.bill_date) = date(?) AND b.payment_status = 'Paid'
     `).get(todayStr);
     const todayCogs = todayCogsRow ? (todayCogsRow.cogs || 0) : 0;
@@ -837,12 +921,12 @@ ipcMain.on('get-analytics-data', (event) => {
 
     const todayProfit = todayRevenue - todayCogs - todayExpenses;
 
-    // All-time COGS
+    // All-time COGS (uses snapshotted buying_price, falls back to inventory.unit_price)
     const allTimeCogsRow = db.prepare(`
-      SELECT SUM(bi.qty * i.unit_price) as cogs
+      SELECT SUM(bi.qty * COALESCE(bi.buying_price, i.unit_price, 0)) as cogs
       FROM bill_items bi
       JOIN bills b ON bi.bill_id = b.id
-      JOIN inventory i ON bi.inventory_id = i.id
+      LEFT JOIN inventory i ON bi.inventory_id = i.id
       WHERE b.payment_status = 'Paid'
     `).get();
     const allTimeCogs = allTimeCogsRow ? (allTimeCogsRow.cogs || 0) : 0;
@@ -862,6 +946,7 @@ ipcMain.on('get-analytics-data', (event) => {
       todayRevenue,
       todayCash,
       todayUpi,
+      todayCard,
       unpaidCount,
       unpaidTotal,
       thisMonthRevenue,
@@ -894,15 +979,6 @@ ipcMain.on('get-customers', (event) => {
   } catch(e) {
     console.error('get-customers error:', e);
     event.reply('customers-data', { success: false, rows: [], error: e.message });
-  }
-});
-
-ipcMain.on('get-customer', (event, mobile) => {
-  try {
-    const row = db.prepare('SELECT * FROM customers WHERE mobile = ?').get(mobile);
-    event.reply('customer-data', { success: true, data: row });
-  } catch(e) {
-    event.reply('customer-data', { success: false, data: null });
   }
 });
 
@@ -950,7 +1026,7 @@ ipcMain.on('add-supplier-payment', (event, supplierId, amount) => {
     db.transaction(() => {
       db.prepare('UPDATE suppliers SET balance = balance + ? WHERE id = ?').run(amount, supplierId);
       db.prepare('INSERT INTO supplier_transactions (supplier_id, transaction_date, type, amount, remarks) VALUES (?, ?, ?, ?, ?)')
-        .run(supplierId, new Date().toISOString().split('T')[0], 'Payment', amount, 'Open Payment');
+        .run(supplierId, getISTDateTimeString().substring(0, 10), 'Payment', amount, 'Open Payment');
     })();
     event.reply('supplier-payment-added', { success: true });
   } catch(e) {
@@ -959,15 +1035,6 @@ ipcMain.on('add-supplier-payment', (event, supplierId, amount) => {
 });
 
 // --- SUPPLIER BILLS CHANNELS ---
-ipcMain.on('get-supplier-ledger', (event, supplierId) => {
-  try {
-    const rows = db.prepare('SELECT * FROM supplier_transactions WHERE supplier_id = ? ORDER BY transaction_date DESC, id DESC').all(supplierId);
-    event.reply('supplier-ledger-data', { success: true, rows });
-  } catch(e) {
-    event.reply('supplier-ledger-data', { success: false, error: e.message });
-  }
-});
-
 ipcMain.on('delete-supplier-bill', (event, id) => {
   try {
     db.transaction(() => {
@@ -1079,6 +1146,13 @@ ipcMain.on('delete-expense', (event, id) => {
 // --- EXPORT TO EXCEL CHANNELS ---
 const xlsx = require('xlsx');
 
+function sanitizeSpreadsheetCell(value) {
+  if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
+    return `'${value}`;
+  }
+  return value;
+}
+
 ipcMain.handle('export-excel', async (event, moduleName) => {
   try {
     let data = [];
@@ -1124,7 +1198,8 @@ ipcMain.handle('export-excel', async (event, moduleName) => {
     });
 
     if (filePath) {
-      const worksheet = xlsx.utils.aoa_to_sheet([headers, ...data]);
+      const safeData = data.map(row => row.map(sanitizeSpreadsheetCell));
+      const worksheet = xlsx.utils.aoa_to_sheet([headers, ...safeData]);
       const workbook = xlsx.utils.book_new();
       xlsx.utils.book_append_sheet(workbook, worksheet, "Export");
       xlsx.writeFile(workbook, filePath);

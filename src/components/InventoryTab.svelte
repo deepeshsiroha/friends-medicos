@@ -1,6 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { stockRows, issueRows, editStockModalData, showToast } from '../store';
+  import {
+    stockRows,
+    issueRows,
+    editStockModalData,
+    showToast,
+    currentSettings,
+    INVENTORY_CATEGORIES,
+    getTodayIST,
+    formatDisplayDate
+  } from '../store';
 
   let currentSubTab = 'ledger'; // 'ledger' or 'history'
 
@@ -36,11 +45,7 @@
   });
 
   function resetReceivedDate() {
-    const today = new Date();
-    const yyyy = today.getFullYear();
-    const mm = String(today.getMonth() + 1).padStart(2, '0');
-    const dd = String(today.getDate()).padStart(2, '0');
-    invReceivedDate = `${yyyy}-${mm}-${dd}`;
+    invReceivedDate = getTodayIST();
   }
 
   function submitNewStock() {
@@ -65,18 +70,14 @@
     }
     const mrpVal = parseFloat(invMrp);
 
-    let receivedDateFormatted = formatDateIST(new Date());
-    if (invReceivedDate) {
-      const [yyyy, mm, dd] = invReceivedDate.split('-');
-      receivedDateFormatted = formatDateIST(new Date(parseInt(yyyy), parseInt(mm) - 1, parseInt(dd)));
-    }
+    const receivedDateISO = invReceivedDate || getTodayIST();
 
     ipcRenderer.send('add-stock', {
       item_name: invItem.trim(),
       category: invCategory,
       batch_no: invBatch.trim(),
       pharmacy_name: invPharmacy.trim(),
-      received_date: receivedDateFormatted,
+      received_date: receivedDateISO,
       received_qty: qtyInt,
       unit_price: priceVal || 0.0,
       selling_price: sellVal || 0.0,
@@ -140,6 +141,11 @@
 
     return isIssueDate ? `${dStr} - ${tStr}` : dStr;
   }
+
+  $: parsedLowStock = parseInt($currentSettings.low_stock_threshold ?? '10', 10);
+  $: lowStockLimit = isNaN(parsedLowStock) ? 10 : parsedLowStock;
+  $: parsedExpiryDays = parseInt($currentSettings.expiry_days_threshold ?? '90', 10);
+  $: expiryWarningDays = isNaN(parsedExpiryDays) ? 90 : parsedExpiryDays;
 
   // Reactive filters
   $: filteredStockRows = $stockRows.filter(row => {
@@ -221,22 +227,9 @@
                   <div class="form-group">
                       <label for="inv-category">Category</label>
                       <select id="inv-category" bind:value={invCategory}>
-                                                    <option value="Tablet">Tablet</option>
-                          <option value="Syrup">Syrup</option>
-                          <option value="Powder">Powder</option>
-                          <option value="Ointment/Gel">Ointment/Gel</option>
-                          <option value="Injection Vial">Injection Vial</option>
-                          <option value="Injection Ampule">Injection Ampule</option>
-                          <option value="Liquid">Liquid</option>
-                          <option value="Bolus">Bolus</option>
-                          <option value="Syringe">Syringe</option>
-                          <option value="Needle">Needle</option>
-                          <option value="IV Set">IV Set</option>
-                          <option value="SV Set">SV Set</option>
-                          <option value="Condom">Condom</option>
-                          <option value="Spray">Spray</option>
-                          <option value="Bandage">Bandage</option>
-                          <option value="Band Aid">Band Aid</option>
+                          {#each INVENTORY_CATEGORIES as cat}
+                              <option value={cat}>{cat}</option>
+                          {/each}
                       </select>
                   </div>
                   <div class="form-group"><label for="inv-batch">Batch No.</label><input type="text" id="inv-batch" bind:value={invBatch}></div>
@@ -270,23 +263,10 @@
                   <div style="display:flex; align-items:center; gap:8px;">
                       <span style="font-weight:600; color:var(--text-muted);">Category:</span>
                       <select bind:value={filterCategory} style="padding:6px 10px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--text); font-size:12px; height: 32px; min-width: 100px;">
-                           <option value="All">All Categories</option>
-                                                    <option value="Tablet">Tablet</option>
-                          <option value="Syrup">Syrup</option>
-                          <option value="Powder">Powder</option>
-                          <option value="Ointment/Gel">Ointment/Gel</option>
-                          <option value="Injection Vial">Injection Vial</option>
-                          <option value="Injection Ampule">Injection Ampule</option>
-                          <option value="Liquid">Liquid</option>
-                          <option value="Bolus">Bolus</option>
-                          <option value="Syringe">Syringe</option>
-                          <option value="Needle">Needle</option>
-                          <option value="IV Set">IV Set</option>
-                          <option value="SV Set">SV Set</option>
-                          <option value="Condom">Condom</option>
-                          <option value="Spray">Spray</option>
-                          <option value="Bandage">Bandage</option>
-                          <option value="Band Aid">Band Aid</option>
+                          <option value="All">All Categories</option>
+                          {#each INVENTORY_CATEGORIES as cat}
+                              <option value={cat}>{cat}</option>
+                          {/each}
                       </select>
                   </div>
                   
@@ -331,7 +311,7 @@
                       <td>{row.category || 'Tablet'}</td>
                       <td>{row.batch_no || '--'}</td>
                       <td>{row.pharmacy_name || '--'}</td>
-                      <td>{row.received_date || '--'}</td>
+                      <td>{formatDisplayDate(row.received_date)}</td>
                       <td>{row.received_qty}</td>
                       <td>{row.unit_price ? `₹${parseFloat(row.unit_price).toFixed(2)}` : '₹0.00'}</td>
                       <td>{row.selling_price ? `₹${parseFloat(row.selling_price).toFixed(2)}` : '₹0.00'}</td>
@@ -340,7 +320,7 @@
                           {@const diffDays = Math.ceil((new Date(row.expiry_date).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}
                           {#if diffDays <= 0}
                             <span class="badge-alert">{row.expiry_date}</span>
-                          {:else if diffDays <= 90}
+                          {:else if diffDays <= expiryWarningDays}
                             <span class="badge-warning">{row.expiry_date}</span>
                           {:else}
                             {row.expiry_date}
@@ -350,7 +330,7 @@
                         {/if}
                       </td>
                       <td>{row.issued_qty}</td>
-                      <td style="font-weight:bold; color:{row.remaining_qty < 10 ? 'var(--warn)' : 'inherit'}">{row.remaining_qty}</td>
+                      <td style="font-weight:bold; color:{row.remaining_qty < lowStockLimit ? 'var(--warn)' : 'inherit'}">{row.remaining_qty}</td>
                       <td><small>{row.remarks || ''}</small></td>
                       <td>
                           <!-- svelte-ignore a11y-click-events-have-key-events -->
@@ -364,7 +344,7 @@
                 {/each}
                 {#if filteredStockRows.length === 0}
                   <tr>
-                    <td colspan="12" style="text-align: center; color: var(--text-muted); padding: 30px;">
+                    <td colspan="14" style="text-align: center; color: var(--text-muted); padding: 30px;">
                       No stock batches found matching the filter.
                     </td>
                   </tr>
@@ -380,13 +360,13 @@
                   <!-- Filter Buttons -->
                   <div style="display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--card-bg); height: 32px; align-items: center; box-sizing: border-box;">
                       <button class="filter-btn-stock" class:active={issueStockFilter === 'all'} on:click={() => issueStockFilter = 'all'} style="height: 100%;">
-                          All Prescriptions
+                          All Issues
                       </button>
                       <button class="filter-btn-stock" style="border-left: 1px solid var(--border); border-right: 1px solid var(--border); height: 100%;" class:active={issueStockFilter === 'stock'} on:click={() => issueStockFilter = 'stock'}>
-                          Prescribed from Stock
+                          Issued from Stock
                       </button>
                       <button class="filter-btn-stock" class:active={issueStockFilter === 'non-stock'} on:click={() => issueStockFilter = 'non-stock'} style="height: 100%;">
-                          Prescribed but not in Stock
+                          Non-Stock Items
                       </button>
                   </div>
 

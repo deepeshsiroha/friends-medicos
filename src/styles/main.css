@@ -1,7 +1,10 @@
 :root {
     --primary: #4f46e5;
+    --primary-rgb: 79, 70, 229;
     --primary-hover: #4338ca;
     --bg: #f3f4f6;
+    --bg-color: var(--bg);
+    --surface-bg: rgba(0, 0, 0, 0.03);
     --text: #1f2937;
     --text-muted: #6b7280;
     --border: #e5e7eb;
@@ -9,6 +12,8 @@
     --card-border: rgba(229, 231, 235, 0.5);
     --success: #10b981;
     --warn: #ef4444;
+    --danger: #ef4444;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
     --edit-mode: #f59e0b;
     --sidebar-bg: #1e1b4b;
     --sidebar-text: #c7d2fe;
@@ -27,8 +32,11 @@
 
 body.dark-theme {
     --primary: #6366f1;
+    --primary-rgb: 99, 102, 241;
     --primary-hover: #4f46e5;
     --bg: #0b0f19;
+    --bg-color: var(--bg);
+    --surface-bg: rgba(255, 255, 255, 0.05);
     --text: #f3f4f6;
     --text-muted: #9ca3af;
     --border: #374151;
@@ -36,6 +44,8 @@ body.dark-theme {
     --card-border: rgba(55, 65, 81, 0.4);
     --success: #10b981;
     --warn: #ef4444;
+    --danger: #ef4444;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.3);
     --edit-mode: #d97706;
     --sidebar-bg: #030712;
     --sidebar-text: #9ca3af;
@@ -520,6 +530,80 @@ select:focus {
 
 .btn-primary:hover {
     background-color: var(--primary-hover);
+}
+
+.primary-btn,
+.btn-add {
+    padding: 10px 16px;
+    background-color: var(--primary);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+
+.primary-btn:hover,
+.btn-add:hover {
+    background-color: var(--primary-hover);
+}
+
+.btn-secondary {
+    padding: 8px 14px;
+    background-color: var(--card-bg);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.2s, border-color 0.2s;
+}
+
+.btn-secondary:hover {
+    background-color: var(--table-hover-bg);
+    border-color: var(--primary);
+}
+
+.btn-danger {
+    padding: 8px 14px;
+    background-color: var(--danger);
+    color: white;
+    border: none;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: opacity 0.2s;
+}
+
+.btn-danger:hover {
+    opacity: 0.9;
+}
+
+.icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    border: 1px solid transparent;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background 0.2s, color 0.2s;
+}
+
+.icon-btn:hover {
+    background: var(--table-hover-bg);
+    color: var(--text);
+}
+
+.danger-btn:hover {
+    background: rgba(239, 68, 68, 0.12);
+    color: var(--danger);
 }
 
 .btn-clear {

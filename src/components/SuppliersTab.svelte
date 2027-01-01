@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { activeTab, showToast, suppliersList } from '../store';
+  import { activeTab, showToast, suppliersList, getTodayIST } from '../store';
 
   let searchQuery = '';
   let unsubscribes: (() => void)[] = [];
@@ -19,7 +19,7 @@
   let showAddBillModal = false;
   let billSupplierId = 0;
   let billSupplierName = '';
-  let supplierBillDate = new Date().toISOString().substring(0, 10);
+  let supplierBillDate = getTodayIST();
   let supplierBillAmount = 0;
   let supplierAmountPaid = 0;
   let supplierBillRemarks = '';
@@ -65,8 +65,7 @@
   const handleSupplierPaymentAdded = (event, res) => {
     if (res.success) {
       showToast('Payment recorded successfully!');
-      showPaymentModal = false;
-            window.ipcRenderer.send('get-suppliers'); // Refresh
+      window.ipcRenderer.send('get-suppliers'); // Refresh
       if (showLedgerModal && currentLedgerSupplier) {
         window.ipcRenderer.send('get-supplier-bills', currentLedgerSupplier.id);
       }
@@ -119,7 +118,6 @@
     if (res.success) {
       showToast('Payment recorded successfully!');
       showPayBillModal = false;
-      window.ipcRenderer.send('get-supplier-bills', billSupplierId);
       window.ipcRenderer.send('get-suppliers'); // Refresh
       if (showLedgerModal && currentLedgerSupplier) {
         window.ipcRenderer.send('get-supplier-bills', currentLedgerSupplier.id);
@@ -190,10 +188,19 @@
     window.ipcRenderer.send('add-supplier-payment', paymentSupplierId, paymentAmount);
   }
 
+  $: activeLedgerSupplier = currentLedgerSupplier
+    ? ($suppliersList.find(s => s.id === currentLedgerSupplier.id) || currentLedgerSupplier)
+    : null;
+
+  $: ledgerPendingBalance = currentLedgerItems.reduce(
+    (sum, item) => sum + ((parseFloat(item.bill_amount) || 0) - (parseFloat(item.amount_paid) || 0)),
+    0
+  );
+
   function openAddBillModal(supplier) {
     billSupplierId = supplier.id;
     billSupplierName = supplier.name;
-    supplierBillDate = new Date().toISOString().substring(0, 10);
+    supplierBillDate = getTodayIST();
     supplierBillAmount = 0;
     supplierAmountPaid = 0;
     supplierBillRemarks = '';
@@ -230,7 +237,7 @@
     window.ipcRenderer.send('pay-supplier-bill', { billId: payBillId, amount: payBillAmount });
   }
   async function exportToExcel() {
-    const res = await ipcRenderer.invoke('export-excel', 'suppliers');
+    const res = await window.ipcRenderer.invoke('export-excel', 'suppliers');
     if (res.success) {
       showToast('Export saved successfully!');
     } else if (!res.cancelled) {
@@ -275,7 +282,7 @@
                 <td style="font-weight: bold; color: var(--primary);">{sup.name}</td>
                 <td style="color: var(--text-muted);">₹{parseFloat(sup.total_bill_amount || 0).toFixed(2)}</td>
                 <td style="color: var(--text-muted);">₹{parseFloat(sup.total_amount_paid || 0).toFixed(2)}</td>
-                <td style="font-weight: bold; color: {(sup.total_bill_amount - sup.total_amount_paid) > 0 ? 'red' : ((sup.total_bill_amount - sup.total_amount_paid) < 0 ? 'green' : 'black')};">
+                <td style="font-weight: bold; color: {(sup.total_bill_amount - sup.total_amount_paid) > 0 ? 'var(--danger)' : ((sup.total_bill_amount - sup.total_amount_paid) < 0 ? 'var(--success)' : 'var(--text)')};">
                   ₹{Math.abs((sup.total_bill_amount || 0) - (sup.total_amount_paid || 0)).toFixed(2)}
                   {#if (sup.total_bill_amount - sup.total_amount_paid) < 0}
                     <span style="font-size: 10px; font-weight: normal; margin-left: 4px;">(Advance)</span>
@@ -351,7 +358,7 @@
   </div>
 {/if}
 
-{#if showLedgerModal && currentLedgerSupplier}
+{#if showLedgerModal && activeLedgerSupplier}
   <div class="modal-overlay show" style="display: flex;">
     <div class="modal-card" style="background:var(--card-bg); width: 850px; max-width:95vw; max-height: 90vh; display: flex; flex-direction: column;">
       
@@ -360,20 +367,20 @@
         <div>
           <h2 style="margin: 0; font-size: 20px; display: flex; align-items: center; gap: 10px;">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="color: var(--primary);"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
-            {currentLedgerSupplier.name}
+            {activeLedgerSupplier.name}
           </h2>
           <div style="font-size: 13px; color: var(--text-muted); margin-top: 6px;">
-            GSTIN: {currentLedgerSupplier.gstin || 'N/A'} • Contact: {currentLedgerSupplier.contact || 'N/A'}
+            GSTIN: {activeLedgerSupplier.gstin || 'N/A'} • Contact: {activeLedgerSupplier.contact || 'N/A'}
           </div>
         </div>
         
         <div style="text-align: right; background: var(--card-bg); padding: 12px 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border);">
           <div style="font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Total Outstanding</div>
-          {#if currentLedgerSupplier.balance < 0}
-            <div style="color: var(--danger); font-size: 22px; font-weight: 700;">₹{Math.abs(currentLedgerSupplier.balance).toFixed(2)}</div>
+          {#if ledgerPendingBalance > 0}
+            <div style="color: var(--danger); font-size: 22px; font-weight: 700;">₹{ledgerPendingBalance.toFixed(2)}</div>
             <div style="font-size: 11px; color: var(--danger); opacity: 0.8;">You owe supplier</div>
-          {:else if currentLedgerSupplier.balance > 0}
-            <div style="color: var(--success); font-size: 22px; font-weight: 700;">₹{currentLedgerSupplier.balance.toFixed(2)}</div>
+          {:else if ledgerPendingBalance < 0}
+            <div style="color: var(--success); font-size: 22px; font-weight: 700;">₹{Math.abs(ledgerPendingBalance).toFixed(2)}</div>
             <div style="font-size: 11px; color: var(--success); opacity: 0.8;">Advance paid</div>
           {:else}
             <div style="color: var(--text-muted); font-size: 22px; font-weight: 700;">₹0.00</div>
@@ -388,7 +395,7 @@
           <div class="empty-state" style="padding: 40px; text-align: center; color: var(--text-muted);">
             <div style="font-size: 40px; margin-bottom: 16px;">📄</div>
             <h3 style="margin: 0 0 8px;">No Bills Found</h3>
-            <p style="margin: 0; font-size: 14px;">Add a bill to start tracking the ledger for {currentLedgerSupplier.name}.</p>
+            <p style="margin: 0; font-size: 14px;">Add a bill to start tracking the ledger for {activeLedgerSupplier.name}.</p>
           </div>
         {:else}
           <div style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.02);">
@@ -441,7 +448,7 @@
 
       <!-- Footer Section -->
       <div style="padding: 16px 24px; border-top: 1px solid var(--border); display: flex; justify-content: space-between; background: var(--bg-color); border-radius: 0 0 12px 12px;">
-        <button class="btn-primary" style="padding: 8px 24px; font-weight: 500;" on:click={() => openAddBillModal(currentLedgerSupplier)}>+ Add Bill</button>
+        <button class="btn-primary" style="padding: 8px 24px; font-weight: 500;" on:click={() => openAddBillModal(activeLedgerSupplier)}>+ Add Bill</button>
         <button class="btn-secondary" style="padding: 8px 24px; font-weight: 500;" on:click={() => showLedgerModal = false}>Close Ledger</button>
       </div>
 

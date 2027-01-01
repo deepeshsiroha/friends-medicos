@@ -15,8 +15,8 @@
   let unsubCustomers: (() => void);
 
   onMount(() => {
-    ipcRenderer.send('get-customers');
     unsubCustomers = ipcRenderer.on('customers-data', handleCustomersData);
+    ipcRenderer.send('get-customers');
   });
 
   onDestroy(() => {

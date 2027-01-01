@@ -1,11 +1,14 @@
 <script lang="ts">
-  import { expensesList, showToast } from '../store';
+  import { onMount, onDestroy } from 'svelte';
+  import { expensesList, showToast, getTodayIST } from '../store';
 
-  let expenseDate = getTodayDate();
+  let expenseDate = getTodayIST();
   let category = 'Tea/Coffee';
   let amount = '';
   let description = '';
   let paymentMethod = 'Cash';
+  let unsubSave: (() => void) | undefined;
+  let unsubDelete: (() => void) | undefined;
 
   const categories = [
     'Tea/Coffee',
@@ -18,10 +21,37 @@
     'Miscellaneous'
   ];
 
-  function getTodayDate() {
-    const today = new Date();
-    return today.toISOString().split('T')[0];
-  }
+  const handleExpenseSaveStatus = (_event: any, res: any) => {
+    if (res?.success) {
+      amount = '';
+      description = '';
+      category = 'Tea/Coffee';
+      paymentMethod = 'Cash';
+      showToast("Expense saved successfully!");
+      window.ipcRenderer.send('get-expenses');
+    } else {
+      alert("Error saving expense: " + (res?.error || 'Unknown error'));
+    }
+  };
+
+  const handleExpenseDeleteStatus = (_event: any, res: any) => {
+    if (res?.success) {
+      showToast("Expense deleted");
+      window.ipcRenderer.send('get-expenses');
+    } else {
+      alert("Error deleting expense: " + (res?.error || 'Unknown error'));
+    }
+  };
+
+  onMount(() => {
+    unsubSave = window.ipcRenderer.on('expense-save-status', handleExpenseSaveStatus);
+    unsubDelete = window.ipcRenderer.on('expense-delete-status', handleExpenseDeleteStatus);
+  });
+
+  onDestroy(() => {
+    if (unsubSave) unsubSave();
+    if (unsubDelete) unsubDelete();
+  });
 
   function saveExpense() {
     if (!amount || isNaN(Number(amount)) || Number(amount) <= 0) {
@@ -38,31 +68,18 @@
     };
 
     window.ipcRenderer.send('save-expense', expense);
-    
-    // Clear form after submission
-    amount = '';
-    description = '';
-    category = 'Tea/Coffee';
-    paymentMethod = 'Cash';
-    
-    showToast("Expense saved successfully!");
-    
-    // Re-fetch
-    setTimeout(() => window.ipcRenderer.send('get-expenses'), 300);
   }
 
   function deleteExpense(id: number) {
     if (confirm("Are you sure you want to delete this expense record?")) {
       window.ipcRenderer.send('delete-expense', id);
-      showToast("Expense deleted");
-      setTimeout(() => window.ipcRenderer.send('get-expenses'), 300);
     }
   }
 
   $: totalExpenses = $expensesList.reduce((sum, exp) => sum + exp.amount, 0);
 
   async function exportToExcel() {
-    const res = await ipcRenderer.invoke('export-excel', 'expenses');
+    const res = await window.ipcRenderer.invoke('export-excel', 'expenses');
     if (res.success) {
       showToast('Export saved successfully!');
     } else if (!res.cancelled) {
@@ -78,7 +95,7 @@
       <p class="subtitle">Track your shop's daily expenditures</p>
     </div>
     <button class="btn-primary" on:click={exportToExcel} style="background: var(--primary); padding: 8px 16px; font-size: 14px;">
-      Export CSV
+      Export Excel
     </button>
   </div>
 
