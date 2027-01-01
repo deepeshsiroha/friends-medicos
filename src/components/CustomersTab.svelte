@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { activeTab } from '../store';
+  import { activeTab, formatINR } from '../store';
 
   let customers: any[] = [];
   let searchQuery = '';
@@ -38,28 +38,32 @@
 </script>
 
 <div id="customers-tab" class="tab-content {$activeTab === 'customers' ? 'active' : ''}">
-  <div class="table-header-controls" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
+  <div class="header-container">
     <div>
-      <h2 style="margin: 0; font-family: 'Outfit', sans-serif;">Customer CRM Database</h2>
-      <p style="color: var(--text-muted); font-size: 14px; margin-top: 5px;">Track your patient retention and total sales per customer.</p>
+      <h2>Customer CRM Database</h2>
+      <p class="subtitle">Track your patient retention and total sales per customer.</p>
     </div>
     <div style="display: flex; gap: 10px; align-items: center;">
-      <input type="text" placeholder="🔍 Search Name or Mobile..." bind:value={searchQuery} style="margin: 0; min-width: 250px;">
+      <input type="text" placeholder="Search Name or Mobile..." bind:value={searchQuery} style="margin: 0; width: 260px;">
     </div>
   </div>
 
-  <div class="card" style="padding: 20px;">
+  <div class="card" style="padding: 16px;">
     {#if filteredCustomers.length === 0}
-      <div style="text-align: center; color: var(--text-muted); padding: 40px;">No customers found. Generated bills will automatically add customers here.</div>
+      <div class="empty-state-box">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <div class="empty-state-title">No customers found</div>
+        <div class="empty-state-hint">Generated invoices automatically build your customer CRM here.</div>
+      </div>
     {:else}
-      <div style="max-height: calc(100vh - 250px); overflow-y: auto;">
+      <div class="table-wrap" style="max-height: calc(100vh - 205px);">
         <table>
           <thead>
             <tr>
               <th>Mobile Number</th>
               <th>Customer Name</th>
-              <th>Total Visits (Bills)</th>
-              <th>Total Lifetime Spend</th>
+              <th style="text-align: center;">Total Visits (Bills)</th>
+              <th style="text-align: right;">Total Lifetime Spend</th>
               <th>First Visit</th>
               <th>Last Visit</th>
             </tr>
@@ -67,12 +71,17 @@
           <tbody>
             {#each filteredCustomers as cust}
               <tr>
-                <td style="font-weight: 500;">{cust.mobile}</td>
-                <td style="font-weight: bold; color: var(--primary);">{cust.name || '--'}</td>
-                <td>{cust.total_visits}</td>
-                <td style="font-weight: bold;">₹{parseFloat(cust.total_spent || '0').toFixed(2)}</td>
-                <td>{formatDate(cust.created_at)}</td>
-                <td>{formatDate(cust.last_visit)}</td>
+                <td class="num" style="font-weight: 500; white-space: nowrap;">{cust.mobile}</td>
+                <td>
+                  <div style="display: inline-flex; align-items: center; gap: 9px;">
+                    <span class="customer-avatar">{(cust.name || '?').trim().charAt(0).toUpperCase()}</span>
+                    <span style="font-weight: 600; color: var(--text);">{cust.name || '--'}</span>
+                  </div>
+                </td>
+                <td class="num" style="text-align: center;">{cust.total_visits}</td>
+                <td class="num" style="text-align: right; font-weight: 700;">{formatINR(cust.total_spent)}</td>
+                <td class="num" style="color: var(--text-muted);">{formatDate(cust.created_at)}</td>
+                <td class="num" style="color: var(--text-muted);">{formatDate(cust.last_visit)}</td>
               </tr>
             {/each}
           </tbody>
@@ -81,3 +90,19 @@
     {/if}
   </div>
 </div>
+
+<style>
+  .customer-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--primary-soft);
+    color: var(--primary);
+    font-size: 11px;
+    font-weight: 700;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+</style>

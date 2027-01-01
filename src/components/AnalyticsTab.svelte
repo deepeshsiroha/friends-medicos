@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import { Chart } from 'chart.js/auto';
-  import { analyticsData } from '../store';
+  import { analyticsData, formatINR } from '../store';
 
   let revenueCanvas: HTMLCanvasElement;
   let medicinesCanvas: HTMLCanvasElement;
@@ -75,8 +75,7 @@
   }
 
   function formatCurrency(val: number | undefined): string {
-    const num = Number(val || 0);
-    return `${num < 0 ? '-₹' : '₹'}${Math.abs(num).toFixed(2)}`;
+    return formatINR(val);
   }
 
   function formatMonthLabel(monthKey: string): string {
@@ -91,8 +90,23 @@
     setTimeout(renderCharts, 50); // slight delay to ensure canvases are in DOM
   }
 
+  let themeObserver: MutationObserver | null = null;
+
+  function getChartColors() {
+    const isDark = typeof document !== 'undefined' && document.body.classList.contains('dark-theme');
+    return {
+      text: isDark ? '#94a3b8' : '#64748b',
+      grid: isDark ? 'rgba(148, 163, 184, 0.14)' : 'rgba(15, 23, 42, 0.08)',
+      line: isDark ? '#818cf8' : '#4f46e5',
+      fill: isDark ? 'rgba(129, 140, 248, 0.16)' : 'rgba(79, 70, 229, 0.10)',
+      green: isDark ? '#10b981' : '#059669',
+      red: isDark ? '#f87171' : '#dc2626'
+    };
+  }
+
   function renderCharts() {
     if (!$analyticsData) return;
+    const palette = getChartColors();
 
     // 1. Revenue Trend Chart
     if (revenueCanvas) {
@@ -119,9 +133,11 @@
           datasets: [{
             label: 'Paid Revenue (₹)',
             data,
-            borderColor: '#3b82f6',
-            backgroundColor: 'rgba(59, 130, 246, 0.1)',
-            borderWidth: 2,
+            borderColor: palette.line,
+            backgroundColor: palette.fill,
+            borderWidth: 2.5,
+            pointRadius: 3,
+            pointHoverRadius: 5,
             tension: 0.3,
             fill: true
           }]
@@ -130,13 +146,25 @@
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
-            legend: { display: false }
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => 'Paid Revenue: ' + formatINR(Number(ctx.parsed.y || 0))
+              }
+            }
           },
           scales: {
+            x: {
+              ticks: { color: palette.text, font: { size: 11 } },
+              grid: { display: false }
+            },
             y: {
               beginAtZero: true,
+              grid: { color: palette.grid },
               ticks: {
-                callback: (val) => '₹' + val
+                color: palette.text,
+                font: { size: 11 },
+                callback: (val) => '₹' + Number(val).toLocaleString('en-IN')
               }
             }
           }
@@ -161,7 +189,7 @@
           datasets: [{
             label: 'Units Dispensed',
             data,
-            backgroundColor: '#10b981',
+            backgroundColor: palette.green,
             borderRadius: 6
           }]
         },
@@ -172,7 +200,15 @@
             legend: { display: false }
           },
           scales: {
-            y: { beginAtZero: true }
+            x: {
+              ticks: { color: palette.text, font: { size: 11 } },
+              grid: { display: false }
+            },
+            y: {
+              beginAtZero: true,
+              grid: { color: palette.grid },
+              ticks: { color: palette.text, font: { size: 11 } }
+            }
           }
         }
       });
@@ -187,7 +223,7 @@
       const profitRows = ($analyticsData.monthlyProfit || []).slice(-12);
       const labels = profitRows.map((p: any) => formatMonthLabel(p.month));
       const data = profitRows.map((p: any) => p.profit);
-      const colors = profitRows.map((p: any) => (p.profit >= 0 ? '#10b981' : '#ef4444'));
+      const colors = profitRows.map((p: any) => (p.profit >= 0 ? palette.green : palette.red));
 
       monthlyProfitChart = new Chart(monthlyProfitCanvas, {
         type: 'bar',
@@ -204,15 +240,27 @@
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
-            legend: { display: false }
+            legend: { display: false },
+            tooltip: {
+              callbacks: {
+                label: (ctx) => 'Net Profit: ' + formatINR(Number(ctx.parsed.y || 0))
+              }
+            }
           },
           scales: {
+            x: {
+              ticks: { color: palette.text, font: { size: 11 } },
+              grid: { display: false }
+            },
             y: {
               beginAtZero: true,
+              grid: { color: palette.grid },
               ticks: {
+                color: palette.text,
+                font: { size: 11 },
                 callback: (val) => {
                   const n = Number(val);
-                  return (n < 0 ? '-₹' : '₹') + Math.abs(n);
+                  return (n < 0 ? '-₹' : '₹') + Math.abs(n).toLocaleString('en-IN');
                 }
               }
             }
@@ -254,9 +302,14 @@
 
   onMount(() => {
     fetchSelectedMonth();
+    themeObserver = new MutationObserver(() => {
+      if ($analyticsData) renderCharts();
+    });
+    themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
   });
 
   onDestroy(() => {
+    if (themeObserver) themeObserver.disconnect();
     if (revenueChart) revenueChart.destroy();
     if (medicinesChart) medicinesChart.destroy();
     if (monthlyProfitChart) monthlyProfitChart.destroy();
@@ -269,74 +322,67 @@
           <h3>Loading detailed dashboard analytics...</h3>
       </div>
     {:else}
-      <!-- Summary KPIs Grid (6 cards for detailed metrics) -->
+      <!-- Summary KPIs Grid (balanced 4x2 layout — no orphan cards) -->
       <div class="kpi-grid">
-          <div class="card kpi-card">
+          <div class="card kpi-card accent-green">
               <div class="kpi-label">TODAY'S COLLECTIONS</div>
               <div class="kpi-value" style="color: var(--success);">
-                  ₹{($analyticsData.todayRevenue || 0).toFixed(2)}
+                  {formatCurrency($analyticsData.todayRevenue)}
               </div>
-              <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px;">
-                  <span style="color: var(--text-muted);">Cash: ₹{($analyticsData.todayCash || 0).toFixed(2)}</span>
-                  <span style="color: var(--text-muted);">UPI: ₹{($analyticsData.todayUpi || 0).toFixed(2)}</span>
-                  <span style="color: var(--text-muted);">Card: ₹{($analyticsData.todayCard || 0).toFixed(2)}</span>
+              <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px;">
+                  <span>Cash: {formatCurrency($analyticsData.todayCash)}</span>
+                  <span>UPI: {formatCurrency($analyticsData.todayUpi)}</span>
+                  <span>Card: {formatCurrency($analyticsData.todayCard)}</span>
               </div>
           </div>
-          <div class="card kpi-card">
-              <div class="kpi-label">THIS MONTH'S REVENUE</div>
-              <div class="kpi-value" style="color: var(--primary);">
-                  ₹{($analyticsData.thisMonthRevenue || 0).toFixed(2)}
-              </div>
-              <div class="kpi-subtext">Total collection this month</div>
-          </div>
-          <div class="card kpi-card">
-              <div class="kpi-label">ALL-TIME REVENUE</div>
-              <div class="kpi-value" style="color: #6366f1;">
-                  ₹{($analyticsData.allTimeRevenue || 0).toFixed(2)}
-              </div>
-              <div class="kpi-subtext">Total historical collection</div>
-          </div>
-          <div class="card kpi-card">
-              <div class="kpi-label">OUTSTANDING DUES</div>
-              <div class="kpi-value" style="color: var(--warn);">
-                  ₹{($analyticsData.unpaidTotal || 0).toFixed(2)}
-              </div>
-              <div class="kpi-subtext">{($analyticsData.unpaidCount || 0)} bills currently unpaid</div>
-          </div>
-          <div class="card kpi-card">
-              <div class="kpi-label">UNIQUE CUSTOMERS</div>
-              <div class="kpi-value" style="color: #a855f7;">
-                  {($analyticsData.uniquePatients || 0)}
-              </div>
-              <div class="kpi-subtext">Total unique customers</div>
-          </div>
-          <div class="card kpi-card">
-              <div class="kpi-label">AVG BILL VALUE (AOV)</div>
-              <div class="kpi-value" style="color: #ec4899;">
-                  ₹{($analyticsData.avgBillValue || 0).toFixed(2)}
-              </div>
-              <div class="kpi-subtext">Average paid transaction value</div>
-          </div>
-          <div class="card kpi-card">
+          <div class="card kpi-card accent-emerald">
               <div class="kpi-label">TODAY'S PROFIT</div>
-              <div class="kpi-value" style="color: {($analyticsData.todayProfit || 0) >= 0 ? '#10b981' : 'var(--danger)'};">
+              <div class="kpi-value" style="color: {($analyticsData.todayProfit || 0) >= 0 ? 'var(--success)' : 'var(--danger)'};">
                   {formatCurrency($analyticsData.todayProfit)}
               </div>
-              <div class="kpi-subtext">Net of COGS and expenses</div>
+              <div class="kpi-subtext">Net of COGS & expenses</div>
           </div>
-          <div class="card kpi-card">
+          <div class="card kpi-card accent-indigo">
+              <div class="kpi-label">THIS MONTH'S REVENUE</div>
+              <div class="kpi-value" style="color: var(--primary);">
+                  {formatCurrency($analyticsData.thisMonthRevenue)}
+              </div>
+              <div class="kpi-subtext">Paid collections this month</div>
+          </div>
+          <div class="card kpi-card accent-emerald">
               <div class="kpi-label">THIS MONTH'S PROFIT</div>
-              <div class="kpi-value" style="color: {($analyticsData.thisMonthProfit || 0) >= 0 ? '#10b981' : 'var(--danger)'};">
+              <div class="kpi-value" style="color: {($analyticsData.thisMonthProfit || 0) >= 0 ? 'var(--success)' : 'var(--danger)'};">
                   {formatCurrency($analyticsData.thisMonthProfit)}
               </div>
               <div class="kpi-subtext">Net profit this month</div>
           </div>
-          <div class="card kpi-card">
+          <div class="card kpi-card accent-violet">
+              <div class="kpi-label">ALL-TIME REVENUE</div>
+              <div class="kpi-value" style="color: #6366f1;">
+                  {formatCurrency($analyticsData.allTimeRevenue)}
+              </div>
+              <div class="kpi-subtext">Avg bill: {formatCurrency($analyticsData.avgBillValue)}</div>
+          </div>
+          <div class="card kpi-card accent-emerald">
               <div class="kpi-label">ALL-TIME PROFIT</div>
-              <div class="kpi-value" style="color: {($analyticsData.allTimeProfit || 0) >= 0 ? '#059669' : 'var(--danger)'};">
+              <div class="kpi-value" style="color: {($analyticsData.allTimeProfit || 0) >= 0 ? 'var(--success)' : 'var(--danger)'};">
                   {formatCurrency($analyticsData.allTimeProfit)}
               </div>
-              <div class="kpi-subtext">Net of COGS and expenses</div>
+              <div class="kpi-subtext">Net of COGS & expenses</div>
+          </div>
+          <div class="card kpi-card accent-amber">
+              <div class="kpi-label">OUTSTANDING DUES</div>
+              <div class="kpi-value" style="color: var(--warn);">
+                  {formatCurrency($analyticsData.unpaidTotal)}
+              </div>
+              <div class="kpi-subtext">{$analyticsData.unpaidCount || 0} unpaid bill{($analyticsData.unpaidCount || 0) === 1 ? '' : 's'}</div>
+          </div>
+          <div class="card kpi-card accent-purple">
+              <div class="kpi-label">UNIQUE CUSTOMERS</div>
+              <div class="kpi-value" style="color: #a855f7;">
+                  {$analyticsData.uniquePatients || 0}
+              </div>
+              <div class="kpi-subtext">{($analyticsData.patientStats?.returningPatients || 0)} returning customer{($analyticsData.patientStats?.returningPatients || 0) === 1 ? '' : 's'}</div>
           </div>
       </div>
 
@@ -371,43 +417,44 @@
           </div>
 
           {#if selectedStats}
-              <div class="kpi-grid">
-                  <div class="card kpi-card" style="box-shadow: none;">
+              <div class="kpi-grid-5">
+                  <div class="card kpi-card accent-indigo" style="box-shadow: none;">
                       <div class="kpi-label">SALES ({formatMonthLabel(selectedStats.month).toUpperCase()})</div>
                       <div class="kpi-value" style="color: var(--primary);">
                           {formatCurrency(selectedStats.revenue)}
                       </div>
-                      <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px;">
+                      <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px;">
                           <span>Cash: {formatCurrency(selectedStats.cash)}</span>
                           <span>UPI: {formatCurrency(selectedStats.upi)}</span>
                           <span>Card: {formatCurrency(selectedStats.card)}</span>
                       </div>
                   </div>
-                  <div class="card kpi-card" style="box-shadow: none;">
+                  <div class="card kpi-card accent-emerald" style="box-shadow: none;">
                       <div class="kpi-label">NET PROFIT ({formatMonthLabel(selectedStats.month).toUpperCase()})</div>
                       <div class="kpi-value" style="color: {selectedStats.profit >= 0 ? 'var(--success)' : 'var(--danger)'};">
                           {formatCurrency(selectedStats.profit)}
                       </div>
-                      <div class="kpi-subtext">
-                          COGS: {formatCurrency(selectedStats.cogs)} • Exp: {formatCurrency(selectedStats.expenses)}
+                      <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; column-gap: 8px; row-gap: 1px;">
+                          <span>COGS: {formatCurrency(selectedStats.cogs)}</span>
+                          <span>Exp: {formatCurrency(selectedStats.expenses)}</span>
                       </div>
                   </div>
-                  <div class="card kpi-card" style="box-shadow: none;">
+                  <div class="card kpi-card accent-pink" style="box-shadow: none;">
                       <div class="kpi-label">PAID BILLS / AVG</div>
                       <div class="kpi-value" style="color: #ec4899;">
                           {selectedStats.billsCount}
                       </div>
                       <div class="kpi-subtext">Avg bill: {formatCurrency(selectedStats.avgBillValue)}</div>
                   </div>
-                  <div class="card kpi-card" style="box-shadow: none;">
+                  <div class="card kpi-card accent-purple" style="box-shadow: none;">
                       <div class="kpi-label">CUSTOMERS</div>
                       <div class="kpi-value" style="color: #a855f7;">
                           {selectedStats.uniquePatients}
                       </div>
-                      <div class="kpi-subtext">Unique customers this period</div>
+                      <div class="kpi-subtext">Unique this period</div>
                   </div>
-                  <div class="card kpi-card" style="box-shadow: none;">
-                      <div class="kpi-label">UNPAID DUES (MONTH)</div>
+                  <div class="card kpi-card accent-amber" style="box-shadow: none;">
+                      <div class="kpi-label">UNPAID DUES</div>
                       <div class="kpi-value" style="color: var(--warn);">
                           {formatCurrency(selectedStats.unpaidTotal)}
                       </div>
@@ -450,30 +497,30 @@
               <!-- Revenue breakdown ledger -->
               <div style="margin-top: 20px; border-top: 1px solid var(--border); padding-top: 15px;">
                   <h4 style="font-size: 13px; font-weight: 600; color: var(--text-muted); margin: 0 0 10px 0;">Revenue Detail Ledger</h4>
-                  <div style="max-height: 150px; overflow-y: auto;">
+                  <div style="max-height: 165px; overflow-y: auto; padding-right: 10px;">
                       <table style="width: 100%; border-collapse: collapse; font-size: 12px;">
                           <thead>
                               <tr style="border-bottom: 2px solid var(--border); color: var(--text-muted); text-align: left;">
-                                  <th style="padding: 6px 0;">Period</th>
-                                  <th style="padding: 6px 0; text-align: center;">Transactions</th>
-                                  <th style="padding: 6px 0; text-align: right;">Total Paid</th>
+                                  <th style="padding: 7px 6px;">Period</th>
+                                  <th style="padding: 7px 6px; text-align: center;">Transactions</th>
+                                  <th style="padding: 7px 10px 7px 6px; text-align: right;">Total Paid</th>
                               </tr>
                           </thead>
                           <tbody id="revenue-trends-table-body">
                               {#if isDailyTrend}
                                 {#each activeTrendRows.slice().reverse() as entry}
                                   <tr style="border-bottom: 1px dashed var(--border);">
-                                      <td style="padding: 8px 0; font-weight: 500;">{entry.day}</td>
-                                      <td style="padding: 8px 0; text-align: center;">{entry.count}</td>
-                                      <td style="padding: 8px 0; text-align: right; font-weight: bold; color: var(--success);">₹{entry.total.toFixed(2)}</td>
+                                      <td class="num" style="padding: 8px 6px; font-weight: 500;">{entry.day}</td>
+                                      <td class="num" style="padding: 8px 6px; text-align: center;">{entry.count}</td>
+                                      <td class="num" style="padding: 8px 10px 8px 6px; text-align: right; font-weight: 700; color: var(--success);">{formatCurrency(entry.total)}</td>
                                   </tr>
                                 {/each}
                               {:else}
                                 {#each activeTrendRows.slice().reverse() as entry}
-                                  <tr style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
-                                      <td style="padding: 8px 0; font-weight: 500;">{formatMonthLabel(entry.month)}</td>
-                                      <td style="padding: 8px 0; text-align: center;">{entry.count}</td>
-                                      <td style="padding: 8px 0; text-align: right; font-weight: bold; color: var(--success);">₹{entry.total.toFixed(2)}</td>
+                                  <tr class="clickable-month-row" style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
+                                      <td style="padding: 8px 6px; font-weight: 500;">{formatMonthLabel(entry.month)}</td>
+                                      <td class="num" style="padding: 8px 6px; text-align: center;">{entry.count}</td>
+                                      <td class="num" style="padding: 8px 10px 8px 6px; text-align: right; font-weight: 700; color: var(--success);">{formatCurrency(entry.total)}</td>
                                   </tr>
                                 {/each}
                               {/if}
@@ -513,13 +560,13 @@
                       </thead>
                       <tbody id="monthly-profit-table-body">
                           {#each ($analyticsData.monthlyProfit || []).slice().reverse() as entry}
-                            <tr style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
+                            <tr class="clickable-month-row" style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
                                 <td style="padding: 8px 6px; font-weight: 600;">{formatMonthLabel(entry.month)}</td>
-                                <td style="padding: 8px 6px; text-align: center;">{entry.count}</td>
-                                <td style="padding: 8px 6px; text-align: right;">{formatCurrency(entry.revenue)}</td>
-                                <td style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.cogs)}</td>
-                                <td style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.expenses)}</td>
-                                <td style="padding: 8px 6px; text-align: right; font-weight: 700; color: {entry.profit >= 0 ? 'var(--success)' : 'var(--danger)'};">
+                                <td class="num" style="padding: 8px 6px; text-align: center;">{entry.count}</td>
+                                <td class="num" style="padding: 8px 6px; text-align: right;">{formatCurrency(entry.revenue)}</td>
+                                <td class="num" style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.cogs)}</td>
+                                <td class="num" style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.expenses)}</td>
+                                <td class="num" style="padding: 8px 6px; text-align: right; font-weight: 700; color: {entry.profit >= 0 ? 'var(--success)' : 'var(--danger)'};">
                                     {formatCurrency(entry.profit)}
                                 </td>
                             </tr>
@@ -600,47 +647,68 @@
 <style>
   .kpi-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 20px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .kpi-grid-5 {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 12px;
+  }
+  @media (max-width: 1120px) {
+    .kpi-grid,
+    .kpi-grid-5 {
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    }
   }
   .kpi-card {
     display: flex;
     flex-direction: column;
-    padding: 18px 20px;
-    border-radius: 12px;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    padding: 15px 16px;
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
     background: var(--card-bg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--card-border);
+    border-top: 2px solid var(--primary);
+    font-variant-numeric: tabular-nums;
   }
+  .kpi-card.accent-green,
+  .kpi-card.accent-emerald { border-top-color: #10b981; }
+  .kpi-card.accent-indigo { border-top-color: #4f46e5; }
+  .kpi-card.accent-violet { border-top-color: #6366f1; }
+  .kpi-card.accent-amber { border-top-color: #f59e0b; }
+  .kpi-card.accent-purple { border-top-color: #a855f7; }
+  .kpi-card.accent-pink { border-top-color: #ec4899; }
   .kpi-label {
-    font-size: 9px;
+    font-size: 10px;
     font-weight: 700;
     color: var(--text-muted);
-    letter-spacing: 1px;
-    margin-bottom: 8px;
+    letter-spacing: 0.65px;
+    margin-bottom: 6px;
   }
   .kpi-value {
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 800;
-    font-family: 'Outfit', sans-serif;
     margin-bottom: 4px;
+    letter-spacing: -0.3px;
   }
   .kpi-subtext {
     font-size: 11px;
     color: var(--text-muted);
+    line-height: 1.4;
   }
 
   .charts-grid {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
-    gap: 20px;
+    gap: 16px;
   }
   .chart-card {
-    padding: 20px;
-    border-radius: 12px;
-    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05);
+    padding: 18px 20px;
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
     background: var(--card-bg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--card-border);
     display: flex;
     flex-direction: column;
   }
@@ -648,13 +716,12 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    margin-bottom: 15px;
+    margin-bottom: 14px;
   }
   .chart-header h3 {
     margin: 0;
-    font-family: 'Outfit', sans-serif;
-    font-size: 16px;
-    font-weight: 600;
+    font-size: 15px;
+    font-weight: 700;
     color: var(--text);
   }
   .chart-container {
@@ -664,35 +731,39 @@
 
   .toggle-buttons {
     display: inline-flex;
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
     overflow: hidden;
-    background: var(--bg);
+    background: var(--surface-bg);
   }
   .toggle-buttons button {
     background: transparent;
     border: none;
-    padding: 6px 12px;
+    border-right: 1px solid var(--border);
+    padding: 5px 11px;
     font-size: 11px;
-    font-family: 'Outfit', sans-serif;
-    font-weight: 500;
+    font-weight: 600;
     color: var(--text-muted);
     cursor: pointer;
-    transition: all 0.2s ease;
+    transition: all 0.15s ease;
+  }
+  .toggle-buttons button:last-child {
+    border-right: none;
   }
   .toggle-buttons button.active {
     background: var(--primary);
-    color: white;
+    color: #ffffff;
   }
   .toggle-buttons button:hover:not(.active) {
-    background: rgba(0,0,0,0.05);
+    background: var(--table-hover-bg);
+    color: var(--text);
   }
 
   /* Progress Bar Styles */
   .progress-bg {
     background: var(--border);
-    border-radius: 4px;
-    height: 8px;
+    border-radius: 999px;
+    height: 7px;
     width: 100px;
     overflow: hidden;
     display: inline-block;
@@ -701,28 +772,34 @@
   .progress-bar {
     background: var(--primary);
     height: 100%;
-    border-radius: 4px;
+    border-radius: 999px;
   }
 
   /* Expiry Status Badges */
   .badge {
-    padding: 4px 8px;
-    border-radius: 4px;
-    font-size: 9px;
+    padding: 3px 8px;
+    border-radius: 999px;
+    font-size: 10px;
     font-weight: 700;
     text-transform: uppercase;
     display: inline-block;
   }
   .badge-danger {
-    background: rgba(239, 68, 68, 0.15);
-    color: #ef4444;
+    background: var(--danger-soft);
+    color: var(--danger);
   }
   .badge-warn {
-    background: rgba(245, 158, 11, 0.15);
-    color: #f59e0b;
+    background: var(--warn-soft);
+    color: var(--warn);
   }
   .badge-success {
-    background: rgba(16, 185, 129, 0.15);
-    color: #10b981;
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .clickable-month-row {
+    transition: background-color 0.14s ease;
+  }
+  .clickable-month-row:hover {
+    background: var(--table-hover-bg);
   }
 </style>

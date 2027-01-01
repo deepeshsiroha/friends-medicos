@@ -46,6 +46,12 @@
     editStockModalData.set(null);
   }
 
+  function handleModalKeydown(event: KeyboardEvent) {
+    if (event.key === 'Escape' && $editStockModalData) {
+      closeEditStockModal();
+    }
+  }
+
   function submitEditStock() {
     if (!name.trim()) {
       alert('Medicine name is required.');
@@ -88,17 +94,18 @@
   }
 </script>
 
+<svelte:window on:keydown={handleModalKeydown} />
+
 {#if $editStockModalData}
   <!-- svelte-ignore a11y-click-events-have-key-events -->
   <!-- svelte-ignore a11y-no-static-element-interactions -->
   <div id="edit-stock-modal" class="modal-overlay show" style="display: flex;">
-      <div class="modal-card"
-          style="background:var(--card-bg); border:1px solid var(--card-border); backdrop-filter:blur(10px); color:var(--text); max-width:600px; height:auto; max-height:90vh;">
+      <div class="modal-card modal-flush"
+          style="background:var(--card-bg); border:1px solid var(--card-border); color:var(--text); max-width:620px; height:auto; max-height:90vh;">
           <div
-              style="padding:15px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
-              <h3 style="margin:0; font-family:'Outfit',sans-serif;">Edit Stock Item</h3>
-              <button on:click={closeEditStockModal}
-                  style="border:none; background:none; font-size:18px; cursor:pointer; color:var(--text);">✕</button>
+              style="padding:15px 20px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center;">
+              <h3 style="margin:0; font-size:16px;">Edit Stock Item</h3>
+              <button type="button" class="icon-btn" on:click={closeEditStockModal} aria-label="Close modal">✕</button>
           </div>
           <div style="padding:20px; display:flex; flex-direction:column; gap:14px; overflow-y:auto;">
               <div style="display:flex; gap:12px;">

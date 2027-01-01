@@ -92,7 +92,6 @@ test.describe('Legacy Client Dataset Compatibility', () => {
   test('Preserves existing settings and renders legacy inventory dates', async () => {
     await expect(page.locator('#app-title-header')).toHaveText('Legacy Pharma Store');
 
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'App Settings' }).click();
     await expect(page.locator('#set-pharmacy-license')).toHaveValue('DL-OLD-99');
     await expect(page.locator('#set-pharmacy-license')).toBeDisabled();
@@ -104,7 +103,6 @@ test.describe('Legacy Client Dataset Compatibility', () => {
     await expect(page.locator('#app-title-header')).toHaveText('Legacy Pharma Store');
     await expect(page.locator('#set-low-stock')).toHaveValue('15');
 
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Stock Inventory' }).click();
     const row = page.locator('#inventory-table tr', { hasText: 'Old Med A' });
     await expect(row).toContainText('15/08/2026');
@@ -115,13 +113,11 @@ test.describe('Legacy Client Dataset Compatibility', () => {
   });
 
   test('Counts legacy UPI / GPay sales and keeps supplier ledger consistent', async () => {
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Analytics Dashboard' }).click();
     await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('UPI: ₹100.00');
     await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Cash: ₹100.00');
     await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Card: ₹0.00');
 
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Suppliers Ledger' }).click();
     const supRow = page.locator('#suppliers-tab tr', { hasText: 'Legacy Dist' });
     await expect(supRow).toContainText('₹300.00');
@@ -133,7 +129,6 @@ test.describe('Legacy Client Dataset Compatibility', () => {
   });
 
   test('Migrates schema cleanly and deleting one legacy bill keeps the other issue row', async () => {
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Sales POS' }).click();
     await page.locator('.btn-sub-tab', { hasText: 'Billing History' }).click();
 

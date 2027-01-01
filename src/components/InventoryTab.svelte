@@ -8,7 +8,8 @@
     currentSettings,
     INVENTORY_CATEGORIES,
     getTodayIST,
-    formatDisplayDate
+    formatDisplayDate,
+    formatINR
   } from '../store';
 
   let currentSubTab = 'ledger'; // 'ledger' or 'history'
@@ -236,33 +237,38 @@
                   <div class="form-group"><label for="inv-pharmacy">Distributor / Supplier</label><input type="text" id="inv-pharmacy" bind:value={invPharmacy} placeholder="Supplier Name"></div>
               </div>
               <div class="input-grid"
-                  style="grid-template-columns: 1.5fr 1fr 1fr 1.5fr 2fr 1.5fr; align-items: flex-end;">
+                  style="grid-template-columns: 1.25fr 0.75fr 0.85fr 0.85fr 0.75fr 1.25fr; align-items: flex-end; margin-bottom: 12px;">
                   <div class="form-group"><label for="inv-received-date">Received Date</label><input type="date" id="inv-received-date" bind:value={invReceivedDate}></div>
                   <div class="form-group"><label for="inv-qty">Received Qty</label><input type="number" id="inv-qty" min="1" bind:value={invQty}></div>
                   <div class="form-group"><label for="inv-price">Buying Price</label><input type="number" id="inv-price" min="0" step="any" placeholder="Buying" bind:value={invPrice}></div>
                   <div class="form-group"><label for="inv-selling">Selling Price</label><input type="number" id="inv-selling" min="0" step="any" placeholder="Selling" bind:value={invSellingPrice}></div>
                   <div class="form-group"><label for="inv-mrp">MRP</label><input type="number" id="inv-mrp" min="0" step="any" placeholder="MRP" bind:value={invMrp}></div>
                   <div class="form-group"><label for="inv-expiry">Expiry Date</label><input type="date" id="inv-expiry" bind:value={invExpiry}></div>
-                  <div class="form-group"><label for="inv-remarks">Remarks</label><input type="text" id="inv-remarks" bind:value={invRemarks} placeholder="Optional notes"></div>
-                  <div class="form-group"><button class="btn-add" on:click={submitNewStock} style="width:100%; padding:10px;">Register Stock</button></div>
+              </div>
+              <div style="display: flex; gap: 12px; align-items: flex-end;">
+                  <div class="form-group" style="flex: 1; margin-bottom: 0;"><label for="inv-remarks">Remarks</label><input type="text" id="inv-remarks" bind:value={invRemarks} placeholder="Optional notes (e.g. Fast moving, distributor invoice ref)"></div>
+                  <button class="btn-add" on:click={submitNewStock} style="height: 38px; padding: 0 24px; white-space: nowrap; flex: 0 0 auto;">+ Register Stock</button>
               </div>
           </div>
 
-          <div class="table-header-controls" style="display:flex; flex-direction:column; gap:12px; margin-bottom: 20px;">
-              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-                  <h2>Current Stock Ledger</h2>
-                  <button class="btn-primary" on:click={exportToExcel} style="background: var(--primary); padding: 6px 12px; font-size: 13px; margin-left: auto;">
-                    Export Excel
-                  </button>
-                  <input type="text" id="stock-table-search" class="inline-search" bind:value={stockFilterQuery}
-                      placeholder="🔍 Filter stock by name/batch/supplier..." style="max-width:350px; margin:0;">
+          <div class="card" style="padding: 18px;">
+          <div class="table-header-controls" style="display:flex; flex-direction:column; gap:12px; margin-bottom: 14px;">
+              <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; width: 100%;">
+                  <h2 style="margin:0;">Current Stock Ledger</h2>
+                  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                    <input type="text" id="stock-table-search" class="inline-search" bind:value={stockFilterQuery}
+                        placeholder="Filter stock by name, batch, supplier..." style="width:270px; margin:0; height:34px;">
+                    <button type="button" class="btn-primary" on:click={exportToExcel} style="padding: 0 14px; font-size: 12px; height: 34px;">
+                      Export Excel
+                    </button>
+                  </div>
               </div>
               
               <!-- Advanced Filter Toolbar -->
-              <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center; background:var(--card-bg); border:1px solid var(--border); padding:12px 16px; border-radius:8px; font-size:13px; color:var(--text);">
+              <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center; justify-content:space-between; width:100%; background:var(--surface-bg); border:1px solid var(--border); padding:10px 14px; border-radius:var(--radius-md); font-size:12.5px; color:var(--text);">
                   <div style="display:flex; align-items:center; gap:8px;">
-                      <span style="font-weight:600; color:var(--text-muted);">Category:</span>
-                      <select bind:value={filterCategory} style="padding:6px 10px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--text); font-size:12px; height: 32px; min-width: 100px;">
+                      <span style="font-weight:600; color:var(--text-muted); white-space:nowrap;">Category</span>
+                      <select bind:value={filterCategory} style="padding:5px 10px; font-size:12px; height:32px; min-height:32px; width:auto; min-width:130px;">
                           <option value="All">All Categories</option>
                           {#each INVENTORY_CATEGORIES as cat}
                               <option value={cat}>{cat}</option>
@@ -271,34 +277,35 @@
                   </div>
                   
                   <div style="display:flex; align-items:center; gap:8px;">
-                      <span style="font-weight:600; color:var(--text-muted);">Stock Less Than:</span>
-                      <input type="number" min="0" placeholder="Enter threshold..." bind:value={filterMaxStock} on:input={() => { if (filterMaxStock !== null && filterMaxStock !== '' && filterMaxStock < 0) filterMaxStock = 0; }} style="padding:6px 10px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--text); font-size:12px; height:32px; width:120px; box-sizing:border-box;" />
+                      <span style="font-weight:600; color:var(--text-muted); white-space:nowrap;">Stock Less Than</span>
+                      <input type="number" min="0" placeholder="Max qty..." bind:value={filterMaxStock} on:input={() => { if (filterMaxStock !== null && filterMaxStock !== '' && filterMaxStock < 0) filterMaxStock = 0; }} style="padding:5px 10px; font-size:12px; height:32px; min-height:32px; width:110px;" />
                   </div>
                   
-                  <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:250px;">
-                      <span style="font-weight:600; color:var(--text-muted);">Expiring On/Before:</span>
-                      <input type="date" bind:value={filterExpiryDate} style="padding:6px 10px; border:1px solid var(--border); border-radius:4px; background:var(--bg); color:var(--text); font-size:12px; height:32px; flex:1;" />
+                  <div style="display:flex; align-items:center; gap:8px; margin-left:auto;">
+                      <span style="font-weight:600; color:var(--text-muted); white-space:nowrap;">Expiring On/Before</span>
+                      <input type="date" bind:value={filterExpiryDate} style="padding:5px 10px; font-size:12px; height:32px; min-height:32px; width:160px;" />
                       {#if filterExpiryDate || filterMaxStock || filterCategory !== 'All'}
-                          <button class="btn-clear" on:click={resetFilters} style="padding:6px 12px; font-size:12px; border-radius:4px; margin:0; height:32px;">Reset Filters</button>
+                          <button class="btn-clear" on:click={resetFilters} style="padding:5px 12px; font-size:12px; border-radius:var(--radius-sm); margin:0; height:32px;">Reset</button>
                       {/if}
                   </div>
               </div>
           </div>
-          <table>
+          <div class="table-wrap">
+          <table class="inventory-compact-table">
               <thead>
                   <tr>
-                      <th>S.No.</th>
+                      <th>#</th>
                       <th>Item</th>
                       <th>Category</th>
-                      <th>Batch No.</th>
-                      <th>Distributor / Supplier</th>
-                      <th>Received Date</th>
-                      <th>Received Qty</th>
-                      <th>Buying Price</th>
-                      <th>Selling Price</th>
-                      <th>Expiry Date</th>
-                      <th>Issued Qty</th>
-                      <th>Remaining Qty</th>
+                      <th>Batch</th>
+                      <th>Supplier</th>
+                      <th>Rec'd</th>
+                      <th style="text-align:right;">In</th>
+                      <th style="text-align:right;">Buy</th>
+                      <th style="text-align:right;">Sell</th>
+                      <th>Expiry</th>
+                      <th style="text-align:right;">Out</th>
+                      <th style="text-align:right;">Left</th>
                       <th>Remarks</th>
                       <th>Action</th>
                   </tr>
@@ -306,33 +313,33 @@
               <tbody id="inventory-table">
                 {#each filteredStockRows as row, idx}
                   <tr>
-                      <td>{idx + 1}</td>
+                      <td class="num">{idx + 1}</td>
                       <td><strong>{row.item_name}</strong></td>
                       <td>{row.category || 'Tablet'}</td>
-                      <td>{row.batch_no || '--'}</td>
+                      <td class="num" style="white-space:nowrap;">{row.batch_no || '--'}</td>
                       <td>{row.pharmacy_name || '--'}</td>
-                      <td>{formatDisplayDate(row.received_date)}</td>
-                      <td>{row.received_qty}</td>
-                      <td>{row.unit_price ? `₹${parseFloat(row.unit_price).toFixed(2)}` : '₹0.00'}</td>
-                      <td>{row.selling_price ? `₹${parseFloat(row.selling_price).toFixed(2)}` : '₹0.00'}</td>
-                      <td>
+                      <td class="num" style="white-space:nowrap;">{formatDisplayDate(row.received_date)}</td>
+                      <td class="num" style="text-align:right;">{row.received_qty}</td>
+                      <td class="num" style="text-align:right; white-space:nowrap;">{formatINR(row.unit_price)}</td>
+                      <td class="num" style="text-align:right; white-space:nowrap;">{formatINR(row.selling_price)}</td>
+                      <td style="white-space:nowrap;">
                         {#if row.expiry_date}
                           {@const diffDays = Math.ceil((new Date(row.expiry_date).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}
                           {#if diffDays <= 0}
-                            <span class="badge-alert">{row.expiry_date}</span>
+                            <span class="badge-alert num">{row.expiry_date}</span>
                           {:else if diffDays <= expiryWarningDays}
-                            <span class="badge-warning">{row.expiry_date}</span>
+                            <span class="badge-warning num">{row.expiry_date}</span>
                           {:else}
-                            {row.expiry_date}
+                            <span class="num">{row.expiry_date}</span>
                           {/if}
                         {:else}
                           --
                         {/if}
                       </td>
-                      <td>{row.issued_qty}</td>
-                      <td style="font-weight:bold; color:{row.remaining_qty < lowStockLimit ? 'var(--warn)' : 'inherit'}">{row.remaining_qty}</td>
+                      <td class="num" style="text-align:right;">{row.issued_qty}</td>
+                      <td class="num" style="text-align:right; font-weight:bold; color:{row.remaining_qty < lowStockLimit ? 'var(--warn)' : 'inherit'}">{row.remaining_qty}</td>
                       <td><small>{row.remarks || ''}</small></td>
-                      <td>
+                      <td style="white-space:nowrap;">
                           <!-- svelte-ignore a11y-click-events-have-key-events -->
                           <!-- svelte-ignore a11y-no-static-element-interactions -->
                           <span class="action-link" style="font-size:12px; margin-right:6px;" on:click={() => openEditStockModal(row)}>✏ Edit</span>
@@ -344,21 +351,28 @@
                 {/each}
                 {#if filteredStockRows.length === 0}
                   <tr>
-                    <td colspan="14" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                      No stock batches found matching the filter.
+                    <td colspan="14" style="padding: 0; border: none;">
+                      <div class="empty-state-box">
+                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+                        <div class="empty-state-title">No stock batches found</div>
+                        <div class="empty-state-hint">Try clearing your filters or log inward stock above.</div>
+                      </div>
                     </td>
                   </tr>
                 {/if}
               </tbody>
           </table>
+          </div>
+          </div>
       </div>
     {:else}
       <div id="history-view" class="inner-view-panel active">
-          <div class="table-header-controls" style="display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; margin-bottom: 20px;">
+          <div class="card" style="padding: 18px;">
+          <div class="table-header-controls" style="display: flex; justify-content: space-between; align-items: center; gap: 15px; flex-wrap: wrap; margin-bottom: 16px;">
               <h2 style="margin: 0;">Medicine Issue History (Audit Trail)</h2>
-              <div style="display: flex; gap: 15px; align-items: center; flex-wrap: wrap;">
+              <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
                   <!-- Filter Buttons -->
-                  <div style="display: inline-flex; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--card-bg); height: 32px; align-items: center; box-sizing: border-box;">
+                  <div style="display: inline-flex; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-bg); height: 34px; align-items: center;">
                       <button class="filter-btn-stock" class:active={issueStockFilter === 'all'} on:click={() => issueStockFilter = 'all'} style="height: 100%;">
                           All Issues
                       </button>
@@ -371,9 +385,10 @@
                   </div>
 
                   <input type="text" id="issues-table-search" class="inline-search" bind:value={issueFilterQuery}
-                      placeholder="🔍 Search by Medicine, Name or Mobile..." style="margin: 0; min-width: 250px; height: 32px; box-sizing: border-box; line-height: 32px;">
+                      placeholder="Search medicine, patient, or mobile..." style="margin: 0; width: 265px; height: 34px;">
               </div>
           </div>
+          <div class="table-wrap">
           <table>
               <thead>
                   <tr>
@@ -405,13 +420,19 @@
                 {/each}
                 {#if filteredIssueRows.length === 0}
                   <tr>
-                    <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                      No stock issue transactions found.
+                    <td colspan="6" style="padding: 0; border: none;">
+                      <div class="empty-state-box">
+                        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                        <div class="empty-state-title">No issue records found</div>
+                        <div class="empty-state-hint">Dispensed medicines from invoices appear here automatically.</div>
+                      </div>
                     </td>
                   </tr>
                 {/if}
               </tbody>
           </table>
+          </div>
+          </div>
       </div>
     {/if}
 </div>
@@ -438,5 +459,14 @@
   .filter-btn-stock.active {
     background: var(--primary);
     color: white;
+  }
+  .inventory-compact-table th,
+  .inventory-compact-table td {
+    padding: 9px 7px;
+    font-size: 12px;
+  }
+  .inventory-compact-table th {
+    font-size: 10px;
+    white-space: nowrap;
   }
 </style>

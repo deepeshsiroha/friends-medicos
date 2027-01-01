@@ -1,6 +1,7 @@
 import { writable, derived } from 'svelte/store';
 
 export const activeTab = writable<string>('billing');
+export const sidebarCollapsed = writable<boolean>(false);
 
 export const INVENTORY_CATEGORIES = [
   'Tablet',
@@ -34,6 +35,15 @@ export function normalizeDateForInput(dateVal: string | undefined): string {
     return `${ddmmyyyy[3]}-${ddmmyyyy[2]}-${ddmmyyyy[1]}`;
   }
   return '';
+}
+
+export function formatINR(val: number | string | undefined | null): string {
+  const num = Number(val || 0);
+  const abs = Math.abs(num).toLocaleString('en-IN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  return `${num < 0 ? '-₹' : '₹'}${abs}`;
 }
 
 export function formatDisplayDate(dateVal: string | undefined): string {

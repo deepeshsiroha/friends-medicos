@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
-  import { activeTab, showToast, suppliersList, getTodayIST } from '../store';
+  import { activeTab, showToast, suppliersList, getTodayIST, formatINR } from '../store';
 
   let searchQuery = '';
   let unsubscribes: (() => void)[] = [];
@@ -236,6 +236,19 @@
     if (payBillAmount <= 0) return alert("Invalid payment amount");
     window.ipcRenderer.send('pay-supplier-bill', { billId: payBillId, amount: payBillAmount });
   }
+  function handleModalKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Escape') return;
+    if (showPayBillModal) {
+      showPayBillModal = false;
+    } else if (showAddBillModal) {
+      showAddBillModal = false;
+    } else if (showLedgerModal) {
+      showLedgerModal = false;
+    } else if (showAddModal) {
+      showAddModal = false;
+    }
+  }
+
   async function exportToExcel() {
     const res = await window.ipcRenderer.invoke('export-excel', 'suppliers');
     if (res.success) {
@@ -246,24 +259,30 @@
   }
 </script>
 
+<svelte:window on:keydown={handleModalKeydown} />
+
 <div id="suppliers-tab" class="tab-content {$activeTab === 'suppliers' ? 'active' : ''}">
-  <div class="table-header-controls" style="margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 15px;">
+  <div class="header-container">
     <div>
-      <h2 style="margin: 0; font-family: 'Outfit', sans-serif;">Distributor & Supplier Ledger</h2>
-      <p style="color: var(--text-muted); font-size: 14px; margin-top: 5px;">Manage distributor balances (Khata) and log payments.</p>
+      <h2>Distributor & Supplier Ledger</h2>
+      <p class="subtitle">Manage distributor balances (Khata) and log payments.</p>
     </div>
-    <div style="display: flex; gap: 10px; align-items: center;">
-      <input type="text" placeholder="🔍 Search Supplier..." bind:value={searchQuery} style="margin: 0; min-width: 250px;">
-      <button class="btn-primary" on:click={() => openAddModal(null)}>+ Add Supplier</button>
-      <button class="btn-primary" on:click={exportToExcel} style="background: var(--primary);">Export Excel</button>
+    <div style="display: flex; gap: 10px; align-items: center; flex-wrap: nowrap;">
+      <input type="text" placeholder="Search Supplier..." bind:value={searchQuery} style="margin: 0; width: 240px; flex: 0 0 240px;">
+      <button type="button" class="btn-primary" style="white-space: nowrap;" on:click={() => openAddModal(null)}>+ Add Supplier</button>
+      <button type="button" class="btn-secondary" style="white-space: nowrap;" on:click={exportToExcel}>Export Excel</button>
     </div>
   </div>
 
-  <div class="card" style="padding: 20px;">
+  <div class="card" style="padding: 16px;">
     {#if filteredSuppliers.length === 0}
-      <div style="text-align: center; color: var(--text-muted); padding: 40px;">No suppliers found. Click "+ Add Supplier" to begin tracking.</div>
+      <div class="empty-state-box">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <div class="empty-state-title">No suppliers found</div>
+        <div class="empty-state-hint">Click "+ Add Supplier" to start tracking distributor bills and payments.</div>
+      </div>
     {:else}
-      <div style="max-height: calc(100vh - 250px); overflow-y: auto;">
+      <div class="table-wrap" style="max-height: calc(100vh - 210px);">
         <table>
           <thead>
             <tr>
@@ -278,12 +297,12 @@
           <tbody>
             {#each filteredSuppliers as sup}
               <tr>
-                <td>#{sup.id}</td>
-                <td style="font-weight: bold; color: var(--primary);">{sup.name}</td>
-                <td style="color: var(--text-muted);">₹{parseFloat(sup.total_bill_amount || 0).toFixed(2)}</td>
-                <td style="color: var(--text-muted);">₹{parseFloat(sup.total_amount_paid || 0).toFixed(2)}</td>
-                <td style="font-weight: bold; color: {(sup.total_bill_amount - sup.total_amount_paid) > 0 ? 'var(--danger)' : ((sup.total_bill_amount - sup.total_amount_paid) < 0 ? 'var(--success)' : 'var(--text)')};">
-                  ₹{Math.abs((sup.total_bill_amount || 0) - (sup.total_amount_paid || 0)).toFixed(2)}
+                <td class="num">#{sup.id}</td>
+                <td style="font-weight: 600; color: var(--primary);">{sup.name}</td>
+                <td class="num" style="color: var(--text-muted);">{formatINR(sup.total_bill_amount)}</td>
+                <td class="num" style="color: var(--text-muted);">{formatINR(sup.total_amount_paid)}</td>
+                <td class="num" style="font-weight: 700; color: {(sup.total_bill_amount - sup.total_amount_paid) > 0 ? 'var(--danger)' : ((sup.total_bill_amount - sup.total_amount_paid) < 0 ? 'var(--success)' : 'var(--text)')};">
+                  {formatINR(Math.abs((sup.total_bill_amount || 0) - (sup.total_amount_paid || 0)))}
                   {#if (sup.total_bill_amount - sup.total_amount_paid) < 0}
                     <span style="font-size: 10px; font-weight: normal; margin-left: 4px;">(Advance)</span>
                   {/if}
@@ -309,16 +328,16 @@
     <div class="modal-card" style="background:var(--card-bg); max-width:400px;">
       <h3 style="margin-top:0;">{editId ? 'Edit' : 'Add'} Supplier</h3>
       <div class="form-group">
-        <label>Name</label>
-        <input type="text" bind:value={supName}>
+        <label for="sup-name-input">Name</label>
+        <input id="sup-name-input" type="text" bind:value={supName}>
       </div>
       <div class="form-group">
-        <label>Contact Details</label>
-        <input type="text" bind:value={supContact} placeholder="Phone/Email">
+        <label for="sup-contact-input">Contact Details</label>
+        <input id="sup-contact-input" type="text" bind:value={supContact} placeholder="Phone/Email">
       </div>
       <div class="form-group">
-        <label>GSTIN</label>
-        <input type="text" bind:value={supGstin}>
+        <label for="sup-gstin-input">GSTIN</label>
+        <input id="sup-gstin-input" type="text" bind:value={supGstin}>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px;">
         <button class="btn-secondary" on:click={() => showAddModal = false}>Cancel</button>
@@ -335,20 +354,20 @@
     <div class="modal-card" style="background:var(--card-bg); max-width:400px;">
       <h3 style="margin-top:0;">Add Bill for {billSupplierName}</h3>
       <div class="form-group">
-        <label>Bill Date</label>
-        <input type="date" bind:value={supplierBillDate}>
+        <label for="sup-bill-date-input">Bill Date</label>
+        <input id="sup-bill-date-input" type="date" bind:value={supplierBillDate}>
       </div>
       <div class="form-group">
-        <label>Bill Amount (₹)</label>
-        <input type="number" bind:value={supplierBillAmount} min="1">
+        <label for="sup-bill-amount-input">Bill Amount (₹)</label>
+        <input id="sup-bill-amount-input" type="number" bind:value={supplierBillAmount} min="1">
       </div>
       <div class="form-group">
-        <label>Amount Paid Upfront (₹)</label>
-        <input type="number" bind:value={supplierAmountPaid} min="0">
+        <label for="sup-bill-paid-input">Amount Paid Upfront (₹)</label>
+        <input id="sup-bill-paid-input" type="number" bind:value={supplierAmountPaid} min="0">
       </div>
       <div class="form-group">
-        <label>Remarks / Invoice No.</label>
-        <input type="text" bind:value={supplierBillRemarks}>
+        <label for="sup-bill-remarks-input">Remarks / Invoice No.</label>
+        <input id="sup-bill-remarks-input" type="text" bind:value={supplierBillRemarks}>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px;">
         <button class="btn-secondary" on:click={() => showAddBillModal = false}>Cancel</button>
@@ -360,7 +379,7 @@
 
 {#if showLedgerModal && activeLedgerSupplier}
   <div class="modal-overlay show" style="display: flex;">
-    <div class="modal-card" style="background:var(--card-bg); width: 850px; max-width:95vw; max-height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-card modal-flush" style="background:var(--card-bg); width: 880px; max-width:95vw; max-height: 90vh; display: flex; flex-direction: column;">
       
       <!-- Header Section -->
       <div style="padding: 24px 24px 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; background: var(--bg-color); border-radius: 12px 12px 0 0;">
@@ -374,16 +393,16 @@
           </div>
         </div>
         
-        <div style="text-align: right; background: var(--card-bg); padding: 12px 20px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.05); border: 1px solid var(--border);">
+        <div style="text-align: right; background: var(--card-bg); padding: 11px 18px; border-radius: var(--radius-md); border: 1px solid var(--border);">
           <div style="font-size: 12px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px;">Total Outstanding</div>
           {#if ledgerPendingBalance > 0}
-            <div style="color: var(--danger); font-size: 22px; font-weight: 700;">₹{ledgerPendingBalance.toFixed(2)}</div>
-            <div style="font-size: 11px; color: var(--danger); opacity: 0.8;">You owe supplier</div>
+            <div class="num" style="color: var(--danger); font-size: 22px; font-weight: 700;">{formatINR(ledgerPendingBalance)}</div>
+            <div style="font-size: 11px; color: var(--danger); opacity: 0.85;">You owe supplier</div>
           {:else if ledgerPendingBalance < 0}
-            <div style="color: var(--success); font-size: 22px; font-weight: 700;">₹{Math.abs(ledgerPendingBalance).toFixed(2)}</div>
-            <div style="font-size: 11px; color: var(--success); opacity: 0.8;">Advance paid</div>
+            <div class="num" style="color: var(--success); font-size: 22px; font-weight: 700;">{formatINR(Math.abs(ledgerPendingBalance))}</div>
+            <div style="font-size: 11px; color: var(--success); opacity: 0.85;">Advance paid</div>
           {:else}
-            <div style="color: var(--text-muted); font-size: 22px; font-weight: 700;">₹0.00</div>
+            <div class="num" style="color: var(--text-muted); font-size: 22px; font-weight: 700;">{formatINR(0)}</div>
             <div style="font-size: 11px; color: var(--text-muted);">Fully Settled</div>
           {/if}
         </div>
@@ -392,10 +411,10 @@
       <!-- Table Section -->
       <div style="padding: 24px; overflow-y: auto; flex-grow: 1;">
         {#if currentLedgerItems.length === 0}
-          <div class="empty-state" style="padding: 40px; text-align: center; color: var(--text-muted);">
-            <div style="font-size: 40px; margin-bottom: 16px;">📄</div>
-            <h3 style="margin: 0 0 8px;">No Bills Found</h3>
-            <p style="margin: 0; font-size: 14px;">Add a bill to start tracking the ledger for {activeLedgerSupplier.name}.</p>
+          <div class="empty-state-box">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+            <div class="empty-state-title">No bills recorded yet</div>
+            <div class="empty-state-hint">Click "+ Add Bill" below to start tracking the ledger for {activeLedgerSupplier.name}.</div>
           </div>
         {:else}
           <div style="border: 1px solid var(--border); border-radius: 8px; overflow: hidden; box-shadow: 0 2px 4px rgba(0,0,0,0.02);">
@@ -412,20 +431,20 @@
               </thead>
               <tbody>
                 {#each currentLedgerItems as item}
-                  <tr style="transition: background 0.2s;" on:mouseover={(e) => e.currentTarget.style.background='var(--bg-color)'} on:mouseleave={(e) => e.currentTarget.style.background='transparent'}>
-                    <td style="padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 14px;">{item.bill_date}</td>
+                  <tr class="ledger-row">
+                    <td class="num" style="padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 14px;">{item.bill_date}</td>
                     <td style="padding: 14px 16px; border-bottom: 1px solid var(--border); font-size: 14px; font-weight: 500;">{item.remarks || '--'}</td>
-                    <td style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">₹{parseFloat(item.bill_amount).toFixed(2)}</td>
-                    <td style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">
+                    <td class="num" style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">{formatINR(item.bill_amount)}</td>
+                    <td class="num" style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">
                       {#if item.amount_paid > 0}
-                        <span style="color: var(--success); font-weight: 500;">₹{parseFloat(item.amount_paid).toFixed(2)}</span>
+                        <span style="color: var(--success); font-weight: 500;">{formatINR(item.amount_paid)}</span>
                       {:else}
-                        <span style="color: var(--text-muted);">₹0.00</span>
+                        <span style="color: var(--text-muted);">{formatINR(0)}</span>
                       {/if}
                     </td>
-                    <td style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">
+                    <td class="num" style="padding: 14px 16px; border-bottom: 1px solid var(--border); text-align: right; font-size: 14px;">
                       {#if (item.bill_amount - item.amount_paid) > 0}
-                        <span style="color: var(--danger); font-weight: 700; background: rgba(239, 68, 68, 0.1); padding: 4px 8px; border-radius: 4px;">₹{(item.bill_amount - item.amount_paid).toFixed(2)}</span>
+                        <span style="color: var(--danger); font-weight: 700; background: var(--danger-soft); padding: 4px 8px; border-radius: 4px;">{formatINR(item.bill_amount - item.amount_paid)}</span>
                       {:else}
                         <span style="color: var(--success); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px;">✓ Settled</span>
                       {/if}
@@ -435,7 +454,11 @@
                         {#if (item.bill_amount - item.amount_paid) > 0}
                           <button class="btn-primary" style="padding: 6px 12px; font-size: 12px; border-radius: 6px; font-weight: 600; box-shadow: 0 2px 4px rgba(59, 130, 246, 0.2);" on:click={() => openPayBillModal(item)}>Pay</button>
                         {/if}
-                        <button class="btn-secondary" style="padding: 6px 10px; font-size: 14px; border-radius: 6px; color: var(--danger); border-color: transparent; background: transparent;" title="Delete Bill" on:click={() => deleteBill(item.id)}>🗑️</button>
+                        <button type="button" class="icon-btn danger-btn" title="Delete Bill" aria-label="Delete supplier bill" on:click={() => deleteBill(item.id)}>
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M3 6h18M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/>
+                          </svg>
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -461,8 +484,8 @@
     <div class="modal-card" style="background:var(--card-bg); max-width:400px;">
       <h3 style="margin-top:0;">Pay Bill</h3>
       <div class="form-group">
-        <label>Amount to Pay (Max ₹{payBillMax.toFixed(2)})</label>
-        <input type="number" bind:value={payBillAmount} min="1" max={payBillMax}>
+        <label for="pay-bill-amount-input">Amount to Pay (Max {formatINR(payBillMax)})</label>
+        <input id="pay-bill-amount-input" type="number" bind:value={payBillAmount} min="1" max={payBillMax}>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:20px;">
         <button class="btn-secondary" on:click={() => showPayBillModal = false}>Cancel</button>

@@ -13,7 +13,6 @@ test.describe('Core E2E Workflows', () => {
   const testItemBatch = `BATCH-${Math.floor(Math.random() * 10000)}`;
 
   async function navigateToTab(tabText: string, waitForSelector: string) {
-    await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: tabText }).click();
     await page.waitForSelector(waitForSelector, { state: 'visible', timeout: 15000 });
   }

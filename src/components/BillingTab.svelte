@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import { 
-    billingHistory, previewModalVisible, previewModalData, showToast, currentSettings, stockRows
+    billingHistory, previewModalVisible, previewModalData, showToast, currentSettings, stockRows, formatINR
   } from '../store';
   import { jsPDF } from 'jspdf';
 
@@ -163,6 +163,21 @@
     }
   };
 
+  $: cartQtyByStockId = billItems.reduce((map: Record<number, number>, item: any) => {
+    if (item.inventory_id) {
+      map[item.inventory_id] = (map[item.inventory_id] || 0) + (item.qty || 0);
+    }
+    return map;
+  }, {});
+
+  function handlePosKeydown(e: KeyboardEvent) {
+    if (currentSubTab !== 'pos') return;
+    if (e.key === '/' && !['INPUT', 'TEXTAREA', 'SELECT'].includes((document.activeElement?.tagName || ''))) {
+      e.preventDefault();
+      document.getElementById('stock-browse-input')?.focus();
+    }
+  }
+
   let unsubCustomerSearch: (() => void) | undefined;
   let unsubBillDetails: (() => void) | undefined;
   let unsubBillYears: (() => void) | undefined;
@@ -178,6 +193,7 @@
     ipcRenderer.send('get-bill-years');
     window.addEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
     window.addEventListener('bill-saved-clear-form', handleBillSavedClearForm);
+    window.addEventListener('keydown', handlePosKeydown);
   });
 
   onDestroy(() => {
@@ -186,6 +202,7 @@
     if (unsubBillYears) unsubBillYears();
     window.removeEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
     window.removeEventListener('bill-saved-clear-form', handleBillSavedClearForm);
+    window.removeEventListener('keydown', handlePosKeydown);
   });
   function calculateTotals() {
     let rawCgstTotal = 0;
@@ -717,6 +734,19 @@
     });
   }
 
+  function getStockExpiryStatus(expiryDate: string | undefined): '' | 'expired' | 'expiring' {
+    if (!expiryDate) return '';
+    const expiry = new Date(expiryDate);
+    if (isNaN(expiry.getTime())) return '';
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (expiry < today) return 'expired';
+    const thresholdDays = parseInt($currentSettings.expiry_days_threshold ?? '90', 10) || 90;
+    const cutoff = new Date(today.getTime() + thresholdDays * 86400000);
+    if (expiry <= cutoff) return 'expiring';
+    return '';
+  }
+
   function clickOutside(node: HTMLElement, callback: () => void) {
     const handleOutsideClick = (e: MouseEvent) => {
       if (node && !node.contains(e.target as Node)) {
@@ -741,45 +771,61 @@
 </script>
 
 <div id="billing-tab" class="tab-content active">
-    <div class="billing-top-bar" style="margin-bottom: 15px; display: flex; gap: 10px;">
-        <button class="btn-sub-tab {currentSubTab === 'pos' ? 'active' : ''}" on:click={() => currentSubTab = 'pos'}>Point of Sale</button>
-        <button class="btn-sub-tab {currentSubTab === 'history' ? 'active' : ''}" on:click={() => { currentSubTab = 'history'; ipcRenderer.send('get-bill-years'); fetchFilteredBills(); }}>Billing History</button>
+    <div class="billing-top-bar">
+        <button type="button" class="btn-sub-tab {currentSubTab === 'pos' ? 'active' : ''}" on:click={() => currentSubTab = 'pos'}>Point of Sale</button>
+        <button type="button" class="btn-sub-tab {currentSubTab === 'history' ? 'active' : ''}" on:click={() => { currentSubTab = 'history'; ipcRenderer.send('get-bill-years'); fetchFilteredBills(); }}>Billing History</button>
     </div>
 
     {#if currentSubTab === 'pos'}
     {#if editBillId !== null}
-      <div id="bill-edit-banner" style="margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.15); border: 1px solid var(--edit-mode); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+      <div id="bill-edit-banner" style="margin-bottom: 12px; padding: 10px 14px; border-radius: var(--radius-md); background: var(--warn-soft); border: 1px solid rgba(245, 158, 11, 0.35); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
         <span style="font-size: 13px; font-weight: 600; color: var(--text);">
-          Editing Invoice <strong>INV-{editBillId}</strong> — saving will update stock and customer totals automatically.
+          Editing Invoice <strong>INV-{editBillId}</strong> — saving updates stock and customer totals automatically.
         </span>
         <button type="button" class="btn-secondary" on:click={clearForm} style="padding: 5px 12px; font-size: 12px;">Cancel Edit</button>
       </div>
     {/if}
-    <div class="split-viewport" style="display: flex; gap: 20px; height: calc(100% - {editBillId !== null ? '100px' : '50px'});">
+    <div class="split-viewport" style="display: flex; gap: 16px; height: calc(100% - {editBillId !== null ? '106px' : '54px'});">
 
         <!-- Left Side: Stock Browser Grid -->
-        <div style="flex: 1.2; display: flex; flex-direction: column; gap: 15px; overflow: hidden; position: relative; z-index: 10;">
-            <div class="card" style="padding: 15px; display: flex; flex-direction: column; height: 100%; gap: 10px; background: var(--bg); border: none;">
-                <input type="text" placeholder="🔍 Search stock by name, batch, category..." bind:value={stockBrowseQuery} style="padding: 10px 14px; font-size: 14px; border-radius: 8px; border: 1px solid var(--border); background: var(--card-bg); color: var(--text); width: 100%;">
+        <div style="flex: 0.95; display: flex; flex-direction: column; gap: 12px; overflow: hidden; min-width: 0;">
+            <div class="card" style="padding: 14px; display: flex; flex-direction: column; height: 100%; gap: 12px;">
+                <input id="stock-browse-input" type="text" placeholder="Search stock by name, batch, or category... (press /)" bind:value={stockBrowseQuery} style="padding: 9px 13px; font-size: 13px; border-radius: var(--radius-sm); width: 100%;">
                 
-                <div style="flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; align-content: start; padding-right: 5px; padding-top: 5px;">
+                <div style="flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; align-content: start; padding: 2px;">
                     {#each filteredBrowseStock as row}
                         <!-- svelte-ignore a11y-click-events-have-key-events -->
                         <!-- svelte-ignore a11y-no-static-element-interactions -->
-                        <div class="stock-card" on:click={() => addInventoryItem(row)} style="border: 1px solid var(--card-border); border-radius: 8px; padding: 12px; cursor: pointer; background: var(--card-bg); transition: transform 0.1s, border-color 0.1s; display: flex; flex-direction: column; justify-content: space-between;">
+                        <div class="stock-card" class:in-cart={cartQtyByStockId[row.id] > 0} on:click={() => addInventoryItem(row)}>
                             <div>
-                                <div style="font-weight: 600; margin-bottom: 4px; font-size: 14px; line-height: 1.3;">{row.item_name}</div>
-                                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 12px;">{row.category || 'Tablet'} • {row.batch_no || 'N/A'}</div>
+                                <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 6px;">
+                                  <div class="stock-card-title">{row.item_name}</div>
+                                  {#if cartQtyByStockId[row.id] > 0}
+                                    <span class="in-cart-badge num">{cartQtyByStockId[row.id]}×</span>
+                                  {/if}
+                                </div>
+                                <div class="stock-card-meta" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                                  <span>{row.category || 'Tablet'} • {row.batch_no || 'N/A'}</span>
+                                  {#if getStockExpiryStatus(row.expiry_date) === 'expired'}
+                                    <span class="expiry-dot expired" title="Expired ({row.expiry_date})">EXP</span>
+                                  {:else if getStockExpiryStatus(row.expiry_date) === 'expiring'}
+                                    <span class="expiry-dot expiring" title="Expiring soon ({row.expiry_date})">SOON</span>
+                                  {/if}
+                                </div>
                             </div>
-                            <div style="display: flex; justify-content: space-between; align-items: flex-end;">
-                                <div style="color: var(--primary); font-weight: bold; font-size: 15px;">₹{parseFloat(row.selling_price || row.unit_price || 0).toFixed(2)}</div>
-                                <div style="font-size: 11px; font-weight: 600; padding: 3px 6px; border-radius: 4px; background: rgba(var(--primary-rgb), 0.1);">Stock: {row.remaining_qty}</div>
+                            <div class="stock-card-footer">
+                                <div class="stock-card-price num">{formatINR(row.selling_price || row.unit_price || 0)}</div>
+                                <div class="stock-pill {row.remaining_qty < parseInt($currentSettings.low_stock_threshold ?? '10', 10) ? 'low' : ''}">
+                                    {row.remaining_qty} left
+                                </div>
                             </div>
                         </div>
                     {/each}
                     {#if filteredBrowseStock.length === 0}
-                        <div style="grid-column: 1 / -1; padding: 30px; text-align: center; color: var(--text-muted);">
-                            No available stock matching your search.
+                        <div class="empty-state-box" style="grid-column: 1 / -1;">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                            <div class="empty-state-title">No matching medicines</div>
+                            <div class="empty-state-hint">Try another medicine name, batch number, or category.</div>
                         </div>
                     {/if}
                 </div>
@@ -787,15 +833,16 @@
         </div>
 
         <!-- Right Side: Cart & Patient -->
-        <div style="flex: 1; display: flex; flex-direction: column; gap: 15px; overflow-y: auto; padding-right: 4px;">
+        <div style="flex: 1.2; min-width: 470px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto; padding-right: 2px;">
 
-                <div style="display: flex; gap: 12px;" use:clickOutside={() => showMobileSuggest = false}>
-                    <div class="form-group" style="flex: 1; position: relative;">
+                <div class="card" style="padding: 14px 16px;">
+                  <div style="display: flex; gap: 12px;" use:clickOutside={() => showMobileSuggest = false}>
+                    <div class="form-group" style="flex: 1; margin-bottom: 0; position: relative;">
                         <label for="bill-mobile">Patient Mobile</label>
                         <input type="text" id="bill-mobile" placeholder="+91..." autocomplete="off" value={billMobile} on:input={onMobileChange} on:focus={() => { if (billMobile === '') billMobile = '+91'; showMobileSuggest = true; }} on:blur={() => { if (billMobile === '+' || billMobile === '+9' || billMobile === '+91') billMobile = ''; }}>
                         
                         {#if showMobileSuggest && mobileSuggestions.length > 0}
-                          <div id="bill-mobile-suggest" class="suggestions-dropdown" style="display: block; top: 100%; z-index: 2000; min-width: 280px;">
+                          <div id="bill-mobile-suggest" class="suggestions-dropdown" style="display: block; top: 100%; z-index: 2000; min-width: 260px;">
                             {#each mobileSuggestions as row}
                               <!-- svelte-ignore a11y-click-events-have-key-events -->
                               <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -806,56 +853,67 @@
                           </div>
                         {/if}
                     </div>
-                    <div class="form-group" style="flex: 1.2;">
+                    <div class="form-group" style="flex: 1.2; margin-bottom: 0;">
                         <label for="bill-name">Patient Name</label>
                         <input type="text" id="bill-name" placeholder="Patient Name" bind:value={billName}>
                     </div>
+                  </div>
                 </div>
 
-            <div class="card" style="padding: 20px; flex: 1; display: flex; flex-direction: column; gap: 12px; position: relative; z-index: 5;">
+            <div class="card" style="padding: 14px 16px; flex: 1; display: flex; flex-direction: column; gap: 10px; min-height: 220px;">
                 <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <span class="section-label" style="margin-top: 0; margin-bottom: 0;">Basket</span>
+                    <span class="section-label" style="margin: 0;">Basket ({billItems.length})</span>
+                    {#if billItems.length > 0 && editBillId === null}
+                      <button type="button" class="btn-clear" on:click={clearForm} style="padding: 4px 10px; font-size: 11px;">Clear</button>
+                    {/if}
                 </div>
 
-                <div style="flex: 1; overflow-y: auto; max-height: 250px; border: 1px solid var(--border); border-radius: 6px; background: rgba(0,0,0,0.01);">
-                    <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+                <div class="table-wrap" style="flex: 1; max-height: 260px;">
+                    <table style="font-size: 12px; table-layout: fixed;">
                         <thead>
-                            <tr style="background: rgba(0,0,0,0.02); text-align: left; font-size: 13px; color: var(--text-muted);">
-                                <th style="padding: 8px 10px;">Item Description</th>
-                                <th style="padding: 8px 10px; text-align: center; width: 60px;">Qty</th>
-                                <th style="padding: 8px 10px; text-align: right; width: 80px;">Buy (₹)</th>
-                                <th style="padding: 8px 10px; text-align: right; width: 90px;">Sell (₹)</th>
-                                <th style="padding: 8px 10px; text-align: right; width: 100px;">Total</th>
-                                <th style="padding: 8px 10px; text-align: center; width: 50px;">Remove</th>
+                            <tr>
+                                <th style="padding: 8px 8px;">Item</th>
+                                <th style="padding: 8px 4px; text-align: center; width: 88px;">Qty</th>
+                                <th style="padding: 8px 6px; text-align: right; width: 62px;">Buy</th>
+                                <th style="padding: 8px 6px; text-align: right; width: 72px;">Sell</th>
+                                <th style="padding: 8px 8px; text-align: right; width: 76px;">Total</th>
+                                <th style="padding: 8px 4px; text-align: center; width: 30px;"></th>
                             </tr>
                         </thead>
                         <tbody id="bill-items-table-body">
                           {#each billItems as item, index}
-                            <tr style="border-bottom: 1px solid var(--border); height: 40px;">
-                              <td style="padding: 5px 10px;">{item.item_name}</td>
-                              <td style="padding: 5px 10px; text-align: center;">
-                                <input type="number" value={item.qty} min="1" max={item.inventory_id ? item.max_qty : undefined} on:input={(e) => updateItemQty(index, parseInt(e.currentTarget.value) || 1, e.currentTarget)}
-                                  style="width: 50px; text-align: center; border: 1px solid var(--border); border-radius: 4px; padding: 2px; background: var(--bg); color: var(--text);" />
+                            <tr>
+                              <td style="padding: 7px 8px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={item.item_name}>{item.item_name}</td>
+                              <td style="padding: 7px 4px; text-align: center;">
+                                <div class="qty-stepper">
+                                  <button type="button" on:click={() => updateItemQty(index, item.qty - 1)} aria-label="Decrease quantity">−</button>
+                                  <input type="number" value={item.qty} min="1" max={item.inventory_id ? item.max_qty : undefined} on:input={(e) => updateItemQty(index, parseInt(e.currentTarget.value) || 1, e.currentTarget)} />
+                                  <button type="button" on:click={() => updateItemQty(index, item.qty + 1)} aria-label="Increase quantity">+</button>
+                                </div>
                               </td>
-                              <td style="padding: 5px 10px; text-align: right; color: var(--text-muted); font-size: 12px; vertical-align: middle;">
-                                ₹{parseFloat(item.buying_price || 0).toFixed(2)}
+                              <td style="padding: 7px 6px; text-align: right; color: var(--text-muted); font-size: 11px;">
+                                {formatINR(item.buying_price || 0)}
                               </td>
-                              <td style="padding: 5px 10px; text-align: right;">
+                              <td style="padding: 7px 6px; text-align: right;">
                                 <input type="number" value={item.unit_price} min="0" step="any" on:input={(e) => updateItemPrice(index, e.currentTarget.value)}
-                                  style="width: 70px; text-align: right; border: 1px solid var(--border); border-radius: 4px; padding: 2px; background: var(--bg); color: var(--text);" />
+                                  style="width: 60px; text-align: right; padding: 4px 5px; font-size: 12px;" />
                               </td>
-                              <td style="padding: 5px 10px; text-align: right; font-weight: 500;">₹{item.total.toFixed(2)}</td>
-                              <td style="padding: 5px 10px; text-align: center;">
+                              <td style="padding: 7px 8px; text-align: right; font-weight: 600;">{formatINR(item.total)}</td>
+                              <td style="padding: 7px 4px; text-align: center;">
                                 <!-- svelte-ignore a11y-click-events-have-key-events -->
                                 <!-- svelte-ignore a11y-no-static-element-interactions -->
-                                <span class="delete-row-btn" on:click={() => removeBillItem(index)} style="cursor: pointer; color: var(--warn); font-weight: bold;">✕</span>
+                                <span class="delete-row-btn" on:click={() => removeBillItem(index)}>✕</span>
                               </td>
                             </tr>
                           {/each}
                           {#if billItems.length === 0}
                             <tr>
-                              <td colspan="6" style="padding: 20px; text-align: center; color: var(--text-muted);">
-                                No items added. Search stock or add a custom item.
+                              <td colspan="6" style="padding: 0; border: none;">
+                                <div class="empty-state-box" style="padding: 16px 14px; gap: 4px;">
+                                  <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>
+                                  <div class="empty-state-title">Basket is empty</div>
+                                  <div class="empty-state-hint">Click any medicine card on the left or add a custom item below.</div>
+                                </div>
                               </td>
                             </tr>
                           {/if}
@@ -864,35 +922,34 @@
                 </div>
 
                 <!-- Add Custom Item Row -->
-                <div style="display: flex; gap: 8px; align-items: flex-end; border-top: 1px dashed var(--border); padding-top: 12px;">
+                <div style="display: flex; gap: 8px; align-items: flex-end; border-top: 1px dashed var(--border); padding-top: 10px;">
                     <div class="form-group" style="flex: 2; margin-bottom: 0;">
                         <label for="bill-custom-desc" style="font-size: 11px;">Custom Description</label>
                         <input type="text" id="bill-custom-desc" placeholder="e.g. Delivery Charge / Misc Item"
-                            style="padding: 6px 10px; font-size: 12px;" bind:value={customDesc}>
+                            style="padding: 6px 10px; font-size: 12px; height: 34px;" bind:value={customDesc}>
                     </div>
-                    <div class="form-group" style="flex: 0.5; margin-bottom: 0;">
+                    <div class="form-group" style="flex: 0.55; margin-bottom: 0;">
                         <label for="bill-custom-qty" style="font-size: 11px;">Qty</label>
                         <input type="number" id="bill-custom-qty" min="1"
-                            style="padding: 6px 10px; font-size: 12px; text-align: center;" bind:value={customQty}>
+                            style="padding: 6px 8px; font-size: 12px; text-align: center; height: 34px;" bind:value={customQty}>
                     </div>
                     <div class="form-group" style="flex: 0.8; margin-bottom: 0;">
                         <label for="bill-custom-price" style="font-size: 11px;">Price (₹)</label>
-                        <input type="number" id="bill-custom-price" placeholder="Price" min="0"
-                            style="padding: 6px 10px; font-size: 12px; text-align: right;" bind:value={customPrice}>
+                        <input type="number" id="bill-custom-price" placeholder="0.00" min="0"
+                            style="padding: 6px 8px; font-size: 12px; text-align: right; height: 34px;" bind:value={customPrice}>
                     </div>
-                    <button class="btn-primary" on:click={addCustomBillItem}
-                        style="padding: 8px 12px; margin: 0; font-size: 12px; border-radius: 6px; height: 32px;">Add</button>
+                    <button type="button" class="btn-secondary" on:click={addCustomBillItem}
+                        style="padding: 0 14px; font-size: 12px; height: 34px;">+ Add</button>
                 </div>
             </div>
 
-            <div class="card" style="padding: 20px; display: flex; flex-direction: column; gap: 12px;">
-                <div style="display: flex; gap: 15px;">
-                    <div style="flex: 1.2; display: flex; flex-direction: column; gap: 10px;">
+            <div class="card" style="padding: 16px; display: flex; flex-direction: column; gap: 12px;">
+                <div style="display: grid; grid-template-columns: 1fr 1.05fr; gap: 14px; align-items: stretch;">
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
                         <div style="display: flex; gap: 10px;">
                             <div class="form-group" style="flex: 1; margin-bottom: 0;">
                                 <label for="bill-payment-method">Method</label>
-                                <select id="bill-payment-method" bind:value={billPaymentMethod}
-                                    style="padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text);">
+                                <select id="bill-payment-method" bind:value={billPaymentMethod}>
                                     <option value="Cash">Cash</option>
                                     <option value="UPI">UPI</option>
                                     <option value="Card">Card</option>
@@ -900,8 +957,7 @@
                             </div>
                             <div class="form-group" style="flex: 1; margin-bottom: 0;">
                                 <label for="bill-payment-status">Status</label>
-                                <select id="bill-payment-status" bind:value={billPaymentStatus}
-                                    style="padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card-bg); color: var(--text);">
+                                <select id="bill-payment-status" bind:value={billPaymentStatus}>
                                     <option value="Paid">Paid</option>
                                     <option value="Unpaid">Unpaid</option>
                                 </select>
@@ -910,38 +966,35 @@
                         <div class="form-group" style="margin-bottom: 0;">
                             <label for="bill-remarks">Remarks / Notes</label>
                             <input type="text" id="bill-remarks" bind:value={billRemarks}
-                                placeholder="Optional notes (e.g. discount applied)"
-                                style="padding: 6px 10px; font-size: 12px;">
+                                placeholder="Optional note...">
                         </div>
                     </div>
 
                     <!-- Bill Summary Card -->
-                    <div
-                        style="flex: 0.8; background: rgba(0,0,0,0.02); padding: 12px; border-radius: 8px; border: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; justify-content: center;">
-                        <div
-                            style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted);">
-                            <span>Subtotal:</span>
-                            <span id="bill-sum-subtotal">₹{billSubtotal.toFixed(2)}</span>
+                    <div class="bill-summary-box num">
+                        <div style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted);">
+                            <span>Subtotal</span>
+                            <span id="bill-sum-subtotal" style="font-weight: 600; color: var(--text);">{formatINR(billSubtotal)}</span>
                         </div>
-                        <div
-                            style="display: flex; justify-content: space-between; font-size: 12px; color: var(--text-muted); align-items: center;">
-                            <span>Discount:</span>
-                            <div style="display: flex; gap: 4px; align-items: center;">
+                        <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); white-space: nowrap;">
+                            <span>Discount</span>
+                            <div style="display: inline-flex; align-items: center; gap: 4px;">
                                 <input type="number" id="bill-discount-pct" min="0" max="100" placeholder="%" bind:value={discountPercent} on:input={onDiscountPercentChange}
-                                    style="width: 45px; padding: 2px 4px; font-size: 12px; text-align: right; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text);">
+                                    style="width: 48px; padding: 3px 5px; font-size: 12px; text-align: right;">
                                 <span>%</span>
-                                <span>= ₹</span>
+                                <span style="margin: 0 2px; color: var(--border-strong);">|</span>
+                                <span>₹</span>
                                 <input type="number" id="bill-discount" min="0" bind:value={billDiscount} on:input={onDiscountAmountChange}
-                                    style="width: 60px; padding: 2px 4px; font-size: 12px; text-align: right; border: 1px solid var(--border); border-radius: 4px; background: var(--bg); color: var(--text);">
+                                    style="width: 60px; padding: 3px 5px; font-size: 12px; text-align: right;">
                             </div>
                         </div>
-                        <div
-                            style="display: flex; justify-content: space-between; font-weight: bold; font-size: 14px; border-top: 1px solid var(--border); padding-top: 6px; color: var(--primary);">
-                            <span>Total:</span>
-                            <span id="bill-sum-total">₹{billTotal.toFixed(2)}</span>
+                        <div style="display: flex; justify-content: space-between; align-items: baseline; font-weight: 800; font-size: 16px; border-top: 1px solid var(--border); padding-top: 8px; color: var(--primary);">
+                            <span>Total</span>
+                            <span id="bill-sum-total">{formatINR(billTotal)}</span>
                         </div>
-                        <div style="font-size: 10px; color: var(--text-muted); text-align: right; margin-top: 4px; font-style: italic;">
-                            (Est. Cost: ₹{billTotalCost.toFixed(2)})
+                        <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-muted);">
+                            <span>Est. Buying Cost (Ref.)</span>
+                            <span>{formatINR(billTotalCost)}</span>
                         </div>
                     </div>
                 </div>
@@ -957,66 +1010,71 @@
 
     {:else}
     <!-- Billing History -->
-    <div class="card" style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 15px; height: calc(100% - 50px);">
-        <header
-            style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
-            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
-                <h2 style="margin: 0; font-size: 18px; font-family: 'Outfit', sans-serif;">Billing History</h2>
-                <span id="billing-history-summary" style="font-size: 12px; color: var(--text-muted);">
-                    {$billingHistory.length} bill{$billingHistory.length === 1 ? '' : 's'} • Total: <strong>₹{historyFilteredTotal.toFixed(2)}</strong>
-                </span>
-            </div>
-            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <div class="bill-status-toggle" role="group" aria-label="Filter bills by payment status">
-                    <button type="button" class:active={statusFilter === 'All'} on:click={() => setStatusFilter('All')}>All</button>
-                    <button type="button" class:active={statusFilter === 'Paid'} on:click={() => setStatusFilter('Paid')}>Paid</button>
-                    <button type="button" class:active={statusFilter === 'Unpaid'} on:click={() => setStatusFilter('Unpaid')}>Unpaid</button>
+    <div class="card" style="display: flex; flex-direction: column; padding: 18px; gap: 14px; height: calc(100% - 54px);">
+        <div style="display: flex; flex-direction: column; gap: 12px; border-bottom: 1px solid var(--border); padding-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <h2 style="margin: 0; font-size: 17px;">Billing History</h2>
+                    <span id="billing-history-summary" class="history-summary-pill num">
+                        {$billingHistory.length} bill{$billingHistory.length === 1 ? '' : 's'} • Total: <strong>{formatINR(historyFilteredTotal)}</strong>
+                    </span>
                 </div>
-                <select id="bill-month-select" bind:value={historyMonth} on:change={fetchFilteredBills}
-                    style="width: auto; min-width: 118px; padding: 5px 8px; font-size: 12px; border-radius: 6px; margin: 0;">
-                    <option value="All">All Months</option>
-                    {#each MONTHS as m}
-                        <option value={m.value}>{m.label}</option>
-                    {/each}
-                </select>
-                <select id="bill-year-select" bind:value={historyYear} on:change={fetchFilteredBills}
-                    style="width: auto; min-width: 82px; padding: 5px 8px; font-size: 12px; border-radius: 6px; margin: 0;">
-                    <option value="All">All Years</option>
-                    {#each availableYears as yr}
-                        <option value={yr}>{yr}</option>
-                    {/each}
-                </select>
-                {#if historyYear !== currentYear || historyMonth !== currentMonth}
-                    <button type="button" class="btn-secondary" on:click={setHistoryThisMonth} style="padding: 5px 10px; font-size: 12px;">This Month</button>
-                {/if}
-                {#if isHistoryPeriodFiltered}
-                    <button type="button" class="btn-secondary" on:click={resetHistoryPeriod} style="padding: 5px 10px; font-size: 12px;">All Time</button>
-                {/if}
+                <button type="button" class="btn-primary" on:click={exportToExcel} style="padding: 7px 14px; font-size: 12px;">
+                    Export Excel
+                </button>
+            </div>
+            <div style="display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <div class="bill-status-toggle" role="group" aria-label="Filter bills by payment status">
+                        <button type="button" class:active={statusFilter === 'All'} on:click={() => setStatusFilter('All')}>All</button>
+                        <button type="button" class:active={statusFilter === 'Paid'} on:click={() => setStatusFilter('Paid')}>Paid</button>
+                        <button type="button" class:active={statusFilter === 'Unpaid'} on:click={() => setStatusFilter('Unpaid')}>Unpaid</button>
+                    </div>
+                    <select id="bill-month-select" bind:value={historyMonth} on:change={fetchFilteredBills}
+                        style="width: auto; min-width: 122px; padding: 5px 9px; font-size: 12px; height: 34px;">
+                        <option value="All">All Months</option>
+                        {#each MONTHS as m}
+                            <option value={m.value}>{m.label}</option>
+                        {/each}
+                    </select>
+                    <select id="bill-year-select" bind:value={historyYear} on:change={fetchFilteredBills}
+                        style="width: auto; min-width: 88px; padding: 5px 9px; font-size: 12px; height: 34px;">
+                        <option value="All">All Years</option>
+                        {#each availableYears as yr}
+                            <option value={yr}>{yr}</option>
+                        {/each}
+                    </select>
+                    {#if historyYear !== currentYear || historyMonth !== currentMonth}
+                        <button type="button" class="btn-secondary" on:click={setHistoryThisMonth} style="padding: 0 11px; font-size: 12px; height: 34px;">This Month</button>
+                    {/if}
+                    {#if isHistoryPeriodFiltered}
+                        <button type="button" class="btn-secondary" on:click={resetHistoryPeriod} style="padding: 0 11px; font-size: 12px; height: 34px;">All Time</button>
+                    {/if}
+                </div>
                 <input type="text" id="bill-search-input" on:input={searchInvoices} bind:value={billSearchQuery}
                     placeholder="Search patient name or mobile..."
-                    style="width: 200px; padding: 6px 10px; font-size: 12px; border-radius: 6px; margin: 0;">
-                <button class="btn-primary" on:click={exportToExcel} style="background: var(--primary); padding: 6px 12px; font-size: 12px;">Export Excel</button>
+                    style="width: 240px; padding: 6px 11px; font-size: 12px; height: 34px;">
             </div>
-        </header>
+        </div>
 
-        <div style="flex: 1; overflow-y: auto;">
-            <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+        <div class="table-wrap" style="flex: 1;">
+            <table style="font-size: 13px;">
                 <thead>
-                    <tr style="border-bottom: 2px solid var(--border); background: var(--bg); text-align: left; height: 35px;">
-                        <th style="padding: 5px 8px; width: 60px;">Inv No</th>
-                        <th style="padding: 5px 8px; width: 85px;">Date</th>
-                        <th style="padding: 5px 8px;">Patient</th>
-                        <th style="padding: 5px 8px; width: 140px;">Remarks</th>
-                        <th style="padding: 5px 8px; text-align: right; width: 75px;">Amount</th>
-                        <th style="padding: 5px 8px; text-align: center; width: 88px;">Method</th>
-                        <th style="padding: 5px 8px; text-align: center; width: 75px;">Status</th>
-                        <th style="padding: 5px 8px; text-align: right; width: 175px;">Actions</th>
+                    <tr>
+                        <th style="width: 72px;">Inv No</th>
+                        <th style="width: 96px;">Date</th>
+                        <th>Patient</th>
+                        <th style="width: 150px;">Remarks</th>
+                        <th style="text-align: right; width: 92px;">Amount</th>
+                        <th style="text-align: center; width: 96px;">Method</th>
+                        <th style="text-align: center; width: 84px;">Status</th>
+                        <th style="text-align: right; width: 175px;">Actions</th>
                     </tr>
                 </thead>
                 <tbody id="billing-history-table-body">
                     {#each $billingHistory as row}
                     <tr style="border-bottom: 1px solid var(--border); height: 45px;">
-                        <td style="padding: 5px 8px;">INV-{row.id}</td>
+                        <td style="padding: 5px 8px;"><span class="inv-id-pill">INV-{row.id}</span></td>
                         <td style="padding: 5px 8px;">{formatDateIST(row.bill_date)}</td>
                         <td style="padding: 5px 8px;">
                             <strong>{row.patient_name}</strong><br><small>{row.patient_mobile}</small>
@@ -1024,7 +1082,7 @@
                         <td style="padding: 5px 8px; max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title={row.remarks || ''}>
                             {row.remarks || '--'}
                         </td>
-                        <td style="padding: 5px 8px; text-align: right; font-weight: 500;">₹{row.total.toFixed(2)}</td>
+                        <td style="padding: 5px 8px; text-align: right; font-weight: 600;">{formatINR(row.total)}</td>
                         <td style="padding: 5px 8px; text-align: center;">
                             <select
                                 class="payment-method-select"
@@ -1040,9 +1098,7 @@
                         <td style="padding: 5px 8px; text-align: center;">
                             <!-- svelte-ignore a11y-click-events-have-key-events -->
                             <!-- svelte-ignore a11y-no-static-element-interactions -->
-                            <span on:click={() => togglePaymentStatus(row)} style="cursor: pointer; font-weight: bold; padding: 2px 6px; border-radius: 4px; font-size: 11px;
-                            background: {row.payment_status === 'Paid' ? 'rgba(76, 175, 80, 0.1)' : 'rgba(244, 67, 54, 0.1)'};
-                            color: {row.payment_status === 'Paid' ? '#4caf50' : '#f44336'};">
+                            <span class="status-pill {row.payment_status === 'Paid' ? 'paid' : 'unpaid'}" on:click={() => togglePaymentStatus(row)}>
                             {row.payment_status}
                             </span>
                         </td>
@@ -1066,14 +1122,22 @@
                     {/each}
                     {#if $billingHistory.length === 0}
                     <tr>
-                        <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                        {#if statusFilter === 'Paid'}
-                          No paid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
-                        {:else if statusFilter === 'Unpaid'}
-                          No unpaid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
-                        {:else}
-                          No invoices generated{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
-                        {/if}
+                        <td colspan="8" style="padding: 0; border: none;">
+                          <div class="empty-state-box">
+                            <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                            <div class="empty-state-title">
+                              {#if statusFilter === 'Paid'}
+                                No paid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                              {:else if statusFilter === 'Unpaid'}
+                                No unpaid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                              {:else}
+                                No invoices generated{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                              {/if}
+                            </div>
+                            <div class="empty-state-hint">
+                              {selectedPeriodLabel ? `No matching records for ${selectedPeriodLabel}. Try switching period or status filter.` : 'Create a bill from the Point of Sale tab to see it here.'}
+                            </div>
+                          </div>
                         </td>
                     </tr>
                     {/if}
@@ -1085,13 +1149,192 @@
 </div>
 
 <style>
-  .bill-status-toggle {
-    display: inline-flex;
+  .stock-card {
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius-md);
+    padding: 12px;
+    min-height: 94px;
+    cursor: pointer;
+    background: var(--surface-bg);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    transition: border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+  }
+  .stock-card:hover {
+    border-color: var(--primary);
+    box-shadow: var(--shadow-md);
+    transform: translateY(-1px);
+  }
+  .stock-card:active {
+    transform: translateY(0);
+  }
+  .stock-card.in-cart {
+    border-color: var(--primary);
+    background: var(--primary-soft);
+  }
+  .in-cart-badge {
+    font-size: 10px;
+    font-weight: 800;
+    padding: 2px 6px;
+    border-radius: 999px;
+    background: var(--primary);
+    color: #ffffff;
+    flex-shrink: 0;
+  }
+  .bill-summary-box {
+    background: var(--surface-bg);
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
     border: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    justify-content: center;
+  }
+  .inv-id-pill {
+    display: inline-block;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 6px;
+    border-radius: 5px;
+    background: var(--surface-bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+  }
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 58px;
+    cursor: pointer;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    transition: opacity 0.15s ease;
+  }
+  .status-pill:hover {
+    opacity: 0.85;
+  }
+  .status-pill.paid {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .status-pill.unpaid {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .stock-card-title {
+    font-weight: 600;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--text);
+    margin-bottom: 3px;
+  }
+  .stock-card-meta {
+    font-size: 11px;
+    color: var(--text-muted);
+  }
+  .stock-card-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 6px;
+  }
+  .stock-card-price {
+    color: var(--primary);
+    font-weight: 700;
+    font-size: 14px;
+  }
+  .stock-pill {
+    font-size: 10px;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 999px;
+    background: var(--success-soft);
+    color: var(--success);
+    font-variant-numeric: tabular-nums;
+  }
+  .stock-pill.low {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .qty-stepper {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border-strong);
     border-radius: 6px;
     overflow: hidden;
-    background: var(--bg);
-    height: 30px;
+    background: var(--card-bg);
+  }
+  .qty-stepper button {
+    width: 22px;
+    height: 24px;
+    border: none;
+    background: var(--surface-bg);
+    color: var(--text);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+  }
+  .qty-stepper button:hover {
+    background: var(--primary-soft);
+    color: var(--primary);
+  }
+  .qty-stepper input {
+    width: 36px;
+    height: 24px;
+    border: none;
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    border-radius: 0;
+    text-align: center;
+    padding: 0 2px;
+    font-size: 12px;
+    font-weight: 600;
+    background: var(--card-bg);
+  }
+  .qty-stepper input:focus {
+    box-shadow: none;
+  }
+  .history-summary-pill {
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--surface-bg);
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 3px 10px;
+  }
+  .history-summary-pill strong {
+    color: var(--text);
+  }
+  .bill-status-toggle {
+    display: inline-flex;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background: var(--surface-bg);
+    height: 34px;
+  }
+  .expiry-dot {
+    font-size: 9px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .expiry-dot.expired {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .expiry-dot.expiring {
+    background: var(--warn-soft);
+    color: var(--warn);
   }
   .bill-status-toggle button {
     background: transparent;
@@ -1113,16 +1356,16 @@
   }
   .bill-status-toggle button.active {
     background: var(--primary);
-    color: white;
+    color: #ffffff;
   }
   .payment-method-select {
     width: auto;
-    min-width: 72px;
-    padding: 3px 6px;
+    min-width: 74px;
+    padding: 3px 7px;
     font-size: 11px;
     font-weight: 600;
-    border-radius: 5px;
-    border: 1px solid var(--border);
+    border-radius: 999px;
+    border: 1px solid var(--border-strong);
     background: var(--surface-bg);
     color: var(--text);
     cursor: pointer;
