@@ -19,7 +19,9 @@ export const INVENTORY_CATEGORIES = [
   'Condom',
   'Spray',
   'Bandage',
-  'Band Aid'
+  'Band Aid',
+  'Machine',
+  'Diaper'
 ];
 
 export function getTodayIST(): string {
