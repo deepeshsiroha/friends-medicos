@@ -114,16 +114,16 @@ test.describe('Legacy Client Dataset Compatibility', () => {
 
   test('Counts legacy UPI / GPay sales and keeps supplier ledger consistent', async () => {
     await page.locator('button.sidebar-btn', { hasText: 'Analytics Dashboard' }).click();
-    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('UPI: ₹100.00');
-    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Cash: ₹100.00');
-    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Card: ₹0.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('UPI: Rs. 100.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Cash: Rs. 100.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Card: Rs. 0.00');
 
     await page.locator('button.sidebar-btn', { hasText: 'Suppliers Ledger' }).click();
     const supRow = page.locator('#suppliers-tab tr', { hasText: 'Legacy Dist' });
-    await expect(supRow).toContainText('₹300.00');
+    await expect(supRow).toContainText('Rs. 300.00');
     await supRow.locator('button', { hasText: 'View Ledger' }).click();
     const ledgerModal = page.locator('.modal-card', { hasText: 'Total Outstanding' });
-    await expect(ledgerModal).toContainText('₹300.00');
+    await expect(ledgerModal).toContainText('Rs. 300.00');
     await expect(ledgerModal).toContainText('You owe supplier');
     await ledgerModal.locator('button', { hasText: 'Close Ledger' }).click();
   });

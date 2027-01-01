@@ -114,7 +114,6 @@ body {
     overflow: hidden;
     letter-spacing: -0.008em;
     -webkit-font-smoothing: antialiased;
-    transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 #app {
@@ -393,7 +392,6 @@ input:checked + .theme-slider:before {
     background: var(--card-bg);
     border-bottom: 1px solid var(--border);
     z-index: 100;
-    transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 .top-bar-left {
@@ -471,7 +469,6 @@ input:checked + .theme-slider:before {
     height: 100vh;
     overflow: hidden;
     background-color: var(--bg);
-    transition: background-color 0.2s ease;
 }
 
 .tab-content {
@@ -494,7 +491,6 @@ input:checked + .theme-slider:before {
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-sm);
     padding: 20px;
-    transition: background-color 0.2s ease, border-color 0.2s ease;
 }
 
 header {

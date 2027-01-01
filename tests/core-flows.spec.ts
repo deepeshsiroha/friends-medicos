@@ -92,12 +92,12 @@ test.describe('Core E2E Workflows', () => {
     await card.click();
 
     await expect(page.locator('#bill-items-table-body')).toContainText('Playwright Paracetamol');
-    await expect(page.locator('#bill-sum-subtotal')).toHaveText('₹100.00');
+    await expect(page.locator('#bill-sum-subtotal')).toHaveText('Rs. 100.00');
 
     // Clicking the same batch increments qty instead of duplicating rows
     await card.click();
     await expect(page.locator('#bill-items-table-body tr')).toHaveCount(1);
-    await expect(page.locator('#bill-sum-subtotal')).toHaveText('₹200.00');
+    await expect(page.locator('#bill-sum-subtotal')).toHaveText('Rs. 200.00');
 
     await page.locator('button', { hasText: 'Generate Bill' }).click();
     await expect(page.locator('#bill-mobile')).toHaveValue('', { timeout: 15000 });
@@ -115,11 +115,11 @@ test.describe('Core E2E Workflows', () => {
     await expect(page.locator('#bill-mobile')).toHaveValue('', { timeout: 15000 });
 
     await navigateToTab('Analytics Dashboard', '#analytics-tab');
-    await expect(page.locator('#analytics-tab')).toContainText('Cash: ₹200.00');
-    await expect(page.locator('#analytics-tab')).toContainText('UPI: ₹0.00');
-    await expect(page.locator('#analytics-tab')).toContainText('Card: ₹100.00');
+    await expect(page.locator('#analytics-tab')).toContainText('Cash: Rs. 200.00');
+    await expect(page.locator('#analytics-tab')).toContainText('UPI: Rs. 0.00');
+    await expect(page.locator('#analytics-tab')).toContainText('Card: Rs. 100.00');
     // Profit = 300 revenue - (3 * 10 COGS) = 270.00
-    await expect(page.locator('#analytics-tab')).toContainText('₹270.00');
+    await expect(page.locator('#analytics-tab')).toContainText('Rs. 270.00');
   });
 
   test('Step 5: Verify stock deduction and customer CRM', async () => {
@@ -133,7 +133,7 @@ test.describe('Core E2E Workflows', () => {
     await page.fill('input[placeholder*="Search Name or Mobile"]', '9999988888');
     const customerRow = page.locator('tr', { hasText: 'Playwright Test Patient' });
     await expect(customerRow).toBeVisible();
-    await expect(customerRow).toContainText('₹200.00');
+    await expect(customerRow).toContainText('Rs. 200.00');
   });
 
   test('Step 6: Suppliers ledger add/pay bill stays in sync with table', async () => {
@@ -157,7 +157,7 @@ test.describe('Core E2E Workflows', () => {
     await billModal.locator('button', { hasText: 'Save Bill' }).click();
 
     const ledgerModal = page.locator('.modal-card', { hasText: 'Total Outstanding' });
-    await expect(ledgerModal).toContainText('₹400.00');
+    await expect(ledgerModal).toContainText('Rs. 400.00');
     await expect(ledgerModal).toContainText('You owe supplier');
 
     await ledgerModal.locator('button', { hasText: 'Pay' }).click();
@@ -165,9 +165,9 @@ test.describe('Core E2E Workflows', () => {
     await payModal.locator('input[type="number"]').fill('150');
     await payModal.locator('button', { hasText: 'Submit Payment' }).click();
 
-    await expect(ledgerModal).toContainText('₹250.00');
+    await expect(ledgerModal).toContainText('Rs. 250.00');
     await ledgerModal.locator('button', { hasText: 'Close Ledger' }).click();
-    await expect(supRow).toContainText('₹250.00');
+    await expect(supRow).toContainText('Rs. 250.00');
   });
 
   test('Step 7: Daily Expenses shows Export Excel and saves expense', async () => {
@@ -181,33 +181,33 @@ test.describe('Core E2E Workflows', () => {
 
     const row = page.locator('tr', { hasText: 'Playwright Test Expense' });
     await expect(row).toBeVisible({ timeout: 10000 });
-    await expect(page.locator('body')).toContainText('₹123.00');
+    await expect(page.locator('body')).toContainText('Rs. 123.00');
 
     // Verify monthly profit reflects revenue (300) - COGS (30) - expense (123) = 147.00
     await navigateToTab('Analytics Dashboard', '#monthly-profit-section');
     await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText("THIS MONTH'S PROFIT");
-    await expect(page.locator('#monthly-profit-table-body')).toContainText('₹300.00');
-    await expect(page.locator('#monthly-profit-table-body')).toContainText('₹30.00');
-    await expect(page.locator('#monthly-profit-table-body')).toContainText('₹123.00');
-    await expect(page.locator('#monthly-profit-table-body')).toContainText('₹147.00');
+    await expect(page.locator('#monthly-profit-table-body')).toContainText('Rs. 300.00');
+    await expect(page.locator('#monthly-profit-table-body')).toContainText('Rs. 30.00');
+    await expect(page.locator('#monthly-profit-table-body')).toContainText('Rs. 123.00');
+    await expect(page.locator('#monthly-profit-table-body')).toContainText('Rs. 147.00');
 
     // Verify Year/Month selector updates Monthly Summary
     const selectedSection = page.locator('#selected-month-section');
-    await expect(selectedSection).toContainText('₹300.00');
-    await expect(selectedSection).toContainText('₹147.00');
-    await expect(selectedSection).toContainText('Cash: ₹200.00');
-    await expect(selectedSection).toContainText('Card: ₹100.00');
+    await expect(selectedSection).toContainText('Rs. 300.00');
+    await expect(selectedSection).toContainText('Rs. 147.00');
+    await expect(selectedSection).toContainText('Cash: Rs. 200.00');
+    await expect(selectedSection).toContainText('Card: Rs. 100.00');
 
-    // Switch to a month with no sales/expenses and confirm values reset to ₹0.00
+    // Switch to a month with no sales/expenses and confirm values reset to Rs. 0.00
     const currentMonth = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).substring(5, 7);
     const otherMonth = currentMonth === '01' ? '02' : '01';
     await page.selectOption('#analytics-month-select', otherMonth);
-    await expect(selectedSection).toContainText('₹0.00');
-    await expect(selectedSection).not.toContainText('₹147.00');
+    await expect(selectedSection).toContainText('Rs. 0.00');
+    await expect(selectedSection).not.toContainText('Rs. 147.00');
 
     // Quick-reset back to current month
     await selectedSection.getByRole('button', { name: 'This Month' }).click();
-    await expect(selectedSection).toContainText('₹147.00');
+    await expect(selectedSection).toContainText('Rs. 147.00');
   });
 
   test('Step 8: Settings locks pharmacy/legal fields and keeps thresholds editable', async () => {
@@ -268,7 +268,7 @@ test.describe('Core E2E Workflows', () => {
     await expect(page.locator('#billing-history-summary')).toContainText('0 bills');
     await page.getByRole('button', { name: 'This Month' }).click();
     await expect(tbody).toContainText('Playwright Test Patient');
-    await expect(page.locator('#billing-history-summary')).toContainText('₹400.00');
+    await expect(page.locator('#billing-history-summary')).toContainText('Rs. 400.00');
   });
 
   test('Step 10: Switch payment method and edit bill from Billing History', async () => {
@@ -291,9 +291,9 @@ test.describe('Core E2E Workflows', () => {
     await page.locator('button', { hasText: 'Update Bill' }).click();
     await expect(page.locator('#bill-edit-banner')).toBeHidden({ timeout: 15000 });
 
-    // Verify updated amount (₹200.00) and remarks in Billing History, plus stock updated (96 -> 95)
+    // Verify updated amount (Rs. 200.00) and remarks in Billing History, plus stock updated (96 -> 95)
     await page.locator('.btn-sub-tab', { hasText: 'Billing History' }).click();
-    await expect(unpaidRow).toContainText('₹200.00');
+    await expect(unpaidRow).toContainText('Rs. 200.00');
     await expect(unpaidRow).toContainText('Updated via Edit');
     await expect(unpaidRow.locator('select.payment-method-select')).toHaveValue('UPI');
 
@@ -301,18 +301,18 @@ test.describe('Core E2E Workflows', () => {
     await page.fill('#stock-table-search', testItemBatch);
     await expect(page.locator('#inventory-table tr', { hasText: testItemBatch })).toContainText('95');
 
-    // Verify Analytics reflects ₹100->₹200 UPI bill update (Cash: ₹200, UPI: ₹200, Card: ₹100)
+    // Verify Analytics reflects Rs. 100->Rs. 200 UPI bill update (Cash: Rs. 200, UPI: Rs. 200, Card: Rs. 100)
     await navigateToTab('Analytics Dashboard', '#selected-month-section');
-    await expect(page.locator('#selected-month-section')).toContainText('UPI: ₹200.00');
-    await expect(page.locator('#selected-month-section')).toContainText('Cash: ₹200.00');
-    await expect(page.locator('#selected-month-section')).toContainText('Card: ₹100.00');
+    await expect(page.locator('#selected-month-section')).toContainText('UPI: Rs. 200.00');
+    await expect(page.locator('#selected-month-section')).toContainText('Cash: Rs. 200.00');
+    await expect(page.locator('#selected-month-section')).toContainText('Card: Rs. 100.00');
 
     // Verify all 5 Revenue Trends range buttons work
     const trends = page.locator('#revenue-trends-section');
     const trendBody = page.locator('#revenue-trends-table-body');
     for (const label of ['7 Days', '1 Month', '3 Months', '6 Months', '12 Months']) {
       await trends.getByRole('button', { name: label, exact: true }).click();
-      await expect(trendBody).toContainText('₹500.00');
+      await expect(trendBody).toContainText('Rs. 500.00');
     }
   });
 });

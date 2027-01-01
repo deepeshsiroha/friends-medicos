@@ -148,6 +148,29 @@
   $: parsedExpiryDays = parseInt($currentSettings.expiry_days_threshold ?? '90', 10);
   $: expiryWarningDays = isNaN(parsedExpiryDays) ? 90 : parsedExpiryDays;
 
+  const INVENTORY_PAGE_SIZE = 100;
+  let inventoryRenderLimit = INVENTORY_PAGE_SIZE;
+  let lastStockFilterKey = '';
+  $: currentStockFilterKey = `${stockFilterQuery}|${filterCategory}|${filterMaxStock}|${filterExpiryDate}`;
+  $: if (currentStockFilterKey !== lastStockFilterKey) {
+    lastStockFilterKey = currentStockFilterKey;
+    inventoryRenderLimit = INVENTORY_PAGE_SIZE;
+  }
+
+  $: stockExpiryClassById = (() => {
+    const map: Record<number, '' | 'badge-alert' | 'badge-warning'> = {};
+    const nowMs = Date.now();
+    for (const row of $stockRows) {
+      if (!row.expiry_date) continue;
+      const expiryMs = Date.parse(row.expiry_date);
+      if (isNaN(expiryMs)) continue;
+      const diffDays = Math.ceil((expiryMs - nowMs) / 86400000);
+      if (diffDays <= 0) map[row.id] = 'badge-alert';
+      else if (diffDays <= expiryWarningDays) map[row.id] = 'badge-warning';
+    }
+    return map;
+  })();
+
   // Reactive filters
   $: filteredStockRows = $stockRows.filter(row => {
     // 1. Text filter search query
@@ -183,6 +206,8 @@
 
     return true;
   });
+  $: visibleStockRows = filteredStockRows.slice(0, inventoryRenderLimit);
+  $: remainingStockRowsCount = Math.max(0, filteredStockRows.length - visibleStockRows.length);
 
   $: filteredIssueRows = $issueRows.filter(row => {
     // 1. Search Query Filter
@@ -311,7 +336,7 @@
                   </tr>
               </thead>
               <tbody id="inventory-table">
-                {#each filteredStockRows as row, idx}
+                {#each visibleStockRows as row, idx (row.id)}
                   <tr>
                       <td class="num">{idx + 1}</td>
                       <td><strong>{row.item_name}</strong></td>
@@ -324,11 +349,8 @@
                       <td class="num" style="text-align:right; white-space:nowrap;">{formatINR(row.selling_price)}</td>
                       <td style="white-space:nowrap;">
                         {#if row.expiry_date}
-                          {@const diffDays = Math.ceil((new Date(row.expiry_date).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}
-                          {#if diffDays <= 0}
-                            <span class="badge-alert num">{row.expiry_date}</span>
-                          {:else if diffDays <= expiryWarningDays}
-                            <span class="badge-warning num">{row.expiry_date}</span>
+                          {#if stockExpiryClassById[row.id]}
+                            <span class="{stockExpiryClassById[row.id]} num">{row.expiry_date}</span>
                           {:else}
                             <span class="num">{row.expiry_date}</span>
                           {/if}
@@ -349,6 +371,15 @@
                       </td>
                   </tr>
                 {/each}
+                {#if remainingStockRowsCount > 0}
+                  <tr>
+                    <td colspan="14" style="text-align: center; padding: 10px;">
+                      <button type="button" class="btn-secondary" style="font-size: 12px;" on:click={() => inventoryRenderLimit += INVENTORY_PAGE_SIZE}>
+                        Show {Math.min(INVENTORY_PAGE_SIZE, remainingStockRowsCount)} more ({remainingStockRowsCount} remaining)
+                      </button>
+                    </td>
+                  </tr>
+                {/if}
                 {#if filteredStockRows.length === 0}
                   <tr>
                     <td colspan="14" style="padding: 0; border: none;">

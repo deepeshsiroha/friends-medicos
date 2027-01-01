@@ -119,7 +119,7 @@
       </div>
 
       <div class="form-group">
-        <label for="exp-amount">Amount (₹)</label>
+        <label for="exp-amount">Amount (Rs.)</label>
         <input id="exp-amount" type="number" bind:value={amount} placeholder="e.g. 50" min="1">
       </div>
 

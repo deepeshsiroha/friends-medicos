@@ -358,11 +358,11 @@
         <input id="sup-bill-date-input" type="date" bind:value={supplierBillDate}>
       </div>
       <div class="form-group">
-        <label for="sup-bill-amount-input">Bill Amount (₹)</label>
+        <label for="sup-bill-amount-input">Bill Amount (Rs.)</label>
         <input id="sup-bill-amount-input" type="number" bind:value={supplierBillAmount} min="1">
       </div>
       <div class="form-group">
-        <label for="sup-bill-paid-input">Amount Paid Upfront (₹)</label>
+        <label for="sup-bill-paid-input">Amount Paid Upfront (Rs.)</label>
         <input id="sup-bill-paid-input" type="number" bind:value={supplierAmountPaid} min="0">
       </div>
       <div class="form-group">

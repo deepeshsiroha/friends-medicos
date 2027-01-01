@@ -239,6 +239,12 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_inventory_item_name ON inventory(item_name);
   CREATE INDEX IF NOT EXISTS idx_bills_patient_mobile ON bills(patient_mobile);
   CREATE INDEX IF NOT EXISTS idx_bills_patient_name ON bills(patient_name);
+  CREATE INDEX IF NOT EXISTS idx_bills_bill_date ON bills(bill_date);
+  CREATE INDEX IF NOT EXISTS idx_bills_payment_status ON bills(payment_status);
+  CREATE INDEX IF NOT EXISTS idx_bill_items_bill_id ON bill_items(bill_id);
+  CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);
+  CREATE INDEX IF NOT EXISTS idx_supplier_bills_supplier_id ON supplier_bills(supplier_id);
+  CREATE INDEX IF NOT EXISTS idx_inventory_issues_issue_date ON inventory_issues(issue_date);
 `);
 
 try {
@@ -312,15 +318,22 @@ for (const sql of startupMigrations) {
 
 db.exec('CREATE INDEX IF NOT EXISTS idx_inventory_issues_bill_id ON inventory_issues(bill_id);');
 
-// One-time backfill of buying_price snapshot for existing stock-linked bill items
+// One-time backfill of buying_price snapshot for existing stock-linked bill items (skip full update if already complete)
 try {
-  db.exec(`
-    UPDATE bill_items
-    SET buying_price = (SELECT unit_price FROM inventory WHERE inventory.id = bill_items.inventory_id)
-    WHERE buying_price IS NULL
-      AND inventory_id IS NOT NULL
-      AND EXISTS (SELECT 1 FROM inventory WHERE inventory.id = bill_items.inventory_id);
-  `);
+  const needsBuyingPriceBackfill = db.prepare(`
+    SELECT 1 FROM bill_items
+    WHERE buying_price IS NULL AND inventory_id IS NOT NULL
+    LIMIT 1
+  `).get();
+  if (needsBuyingPriceBackfill) {
+    db.exec(`
+      UPDATE bill_items
+      SET buying_price = (SELECT unit_price FROM inventory WHERE inventory.id = bill_items.inventory_id)
+      WHERE buying_price IS NULL
+        AND inventory_id IS NOT NULL
+        AND EXISTS (SELECT 1 FROM inventory WHERE inventory.id = bill_items.inventory_id);
+    `);
+  }
 } catch (e) {
   console.error('Failed to backfill bill_items.buying_price:', e);
 }
@@ -637,9 +650,26 @@ function fetchBills({ term = '', statusFilter = 'All', year = '', month = '' } =
   const hasPeriodFilter = Boolean(safeYear || safeMonth);
   const limitClause = safeStatus === 'Unpaid' || hasPeriodFilter ? '' : 'LIMIT 100';
   const bills = db.prepare(`SELECT * FROM bills ${whereClause} ORDER BY bill_date DESC ${limitClause}`).all(...params);
-  const getBillItems = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?');
+  if (bills.length === 0) return bills;
+
+  // Batch-load bill_items in chunks of 500 to avoid N+1 SQL overhead while staying under SQLite's bind-parameter limit
+  const itemsByBillId = new Map();
+  const CHUNK_SIZE = 500;
+  for (let i = 0; i < bills.length; i += CHUNK_SIZE) {
+    const chunkIds = bills.slice(i, i + CHUNK_SIZE).map((b) => b.id);
+    const placeholders = chunkIds.map(() => '?').join(',');
+    const rows = db.prepare(`SELECT * FROM bill_items WHERE bill_id IN (${placeholders})`).all(...chunkIds);
+    for (const row of rows) {
+      let arr = itemsByBillId.get(row.bill_id);
+      if (!arr) {
+        arr = [];
+        itemsByBillId.set(row.bill_id, arr);
+      }
+      arr.push(row);
+    }
+  }
   for (const bill of bills) {
-    bill.items = getBillItems.all(bill.id);
+    bill.items = itemsByBillId.get(bill.id) || [];
   }
   return bills;
 }
@@ -1494,7 +1524,13 @@ ipcMain.on('delete-expense', (event, id) => {
 });
 
 // --- EXPORT TO EXCEL CHANNELS ---
-const xlsx = require('xlsx');
+let xlsxModule = null;
+function getXlsx() {
+  if (!xlsxModule) {
+    xlsxModule = require('xlsx');
+  }
+  return xlsxModule;
+}
 
 function sanitizeSpreadsheetCell(value) {
   if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
@@ -1548,6 +1584,7 @@ ipcMain.handle('export-excel', async (event, moduleName) => {
     });
 
     if (filePath) {
+      const xlsx = getXlsx();
       const safeData = data.map(row => row.map(sanitizeSpreadsheetCell));
       const worksheet = xlsx.utils.aoa_to_sheet([headers, ...safeData]);
       const workbook = xlsx.utils.book_new();

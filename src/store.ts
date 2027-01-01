@@ -45,7 +45,7 @@ export function formatINR(val: number | string | undefined | null): string {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2
   });
-  return `${num < 0 ? '-₹' : '₹'}${abs}`;
+  return `${num < 0 ? '-Rs. ' : 'Rs. '}${abs}`;
 }
 
 export function formatDisplayDate(dateVal: string | undefined): string {

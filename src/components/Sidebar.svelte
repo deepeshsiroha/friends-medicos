@@ -29,7 +29,7 @@
       ipcRenderer.send('get-inventory');
     }
     if (tabName === 'inventory') ipcRenderer.send('get-inventory');
-    if (tabName === 'analytics') ipcRenderer.send('get-analytics-data');
+    // AnalyticsTab fetches its active year/month on mount to avoid running all analytics queries twice
     if (tabName === 'customers') ipcRenderer.send('get-customers');
     if (tabName === 'suppliers') ipcRenderer.send('get-suppliers');
     if (tabName === 'expenses') ipcRenderer.send('get-expenses');

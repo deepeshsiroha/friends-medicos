@@ -76,6 +76,13 @@
 
   let showStockBrowseModal = false;
   let stockBrowseQuery = '';
+  const POS_PAGE_SIZE = 60;
+  let posRenderLimit = POS_PAGE_SIZE;
+  let lastBrowseQuery = '';
+  $: if (stockBrowseQuery !== lastBrowseQuery) {
+    lastBrowseQuery = stockBrowseQuery;
+    posRenderLimit = POS_PAGE_SIZE;
+  }
   $: filteredBrowseStock = $stockRows.filter(row => {
     if (row.remaining_qty <= 0) return false;
     if (stockBrowseQuery) {
@@ -86,6 +93,25 @@
     }
     return true;
   });
+  $: visibleBrowseStock = filteredBrowseStock.slice(0, posRenderLimit);
+  $: remainingBrowseStockCount = Math.max(0, filteredBrowseStock.length - visibleBrowseStock.length);
+  $: stockExpiryStatusById = (() => {
+    const map: Record<number, '' | 'expired' | 'expiring'> = {};
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const todayMs = today.getTime();
+    const thresholdDays = parseInt($currentSettings.expiry_days_threshold ?? '90', 10) || 90;
+    const cutoffMs = todayMs + thresholdDays * 86400000;
+    for (const row of $stockRows) {
+      if (!row.expiry_date) continue;
+      const expiryMs = Date.parse(row.expiry_date);
+      if (isNaN(expiryMs)) continue;
+      if (expiryMs < todayMs) map[row.id] = 'expired';
+      else if (expiryMs <= cutoffMs) map[row.id] = 'expiring';
+    }
+    return map;
+  })();
+  let cachedWatermarkDataUrl: string | null = null;
 
   function onInventorySearchChange(e: Event) {
     const val = (e.target as HTMLInputElement).value.toLowerCase();
@@ -183,13 +209,12 @@
   let unsubBillYears: (() => void) | undefined;
 
   onMount(() => {
-    // Initial fetch for billing list
+    // Initial bills are fetched by App.svelte (on launch) and Sidebar.svelte (on tab switch)
     unsubCustomerSearch = ipcRenderer.on('customers-search-data', handleCustomerSearchData);
     unsubBillDetails = ipcRenderer.on('bill-details-data', handleBillDetailsData);
     unsubBillYears = ipcRenderer.on('bill-years-data', (_event: any, years: string[]) => {
       if (Array.isArray(years) && years.length > 0) availableYears = years;
     });
-    ipcRenderer.send('get-bills');
     ipcRenderer.send('get-bill-years');
     window.addEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
     window.addEventListener('bill-saved-clear-form', handleBillSavedClearForm);
@@ -571,33 +596,37 @@
       doc.setFont("helvetica", "normal"); doc.text(sub.join(' | '), 105, 26, { align: "center" });
     }
 
-    // Draw Watermark
+    // Draw Watermark (cache processed PNG data URL once per session to avoid per-bill pixel loop)
     try {
-      const watermarkImg = document.getElementById('pdf-watermark') as HTMLImageElement;
-      if (watermarkImg && watermarkImg.complete && watermarkImg.naturalWidth !== 0) {
-        const canvas = document.createElement('canvas');
-        canvas.width = watermarkImg.naturalWidth;
-        canvas.height = watermarkImg.naturalHeight;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.drawImage(watermarkImg, 0, 0);
-          const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-          const data = imgData.data;
-          for (let i = 0; i < data.length; i += 4) {
-            const r = data[i];
-            const g = data[i+1];
-            const b = data[i+2];
-            if (r > 240 && g > 240 && b > 240) {
-              data[i+3] = 0;
-            } else {
-              data[i+3] = Math.round(data[i+3] * 0.10);
+      if (!cachedWatermarkDataUrl) {
+        const watermarkImg = document.getElementById('pdf-watermark') as HTMLImageElement;
+        if (watermarkImg && watermarkImg.complete && watermarkImg.naturalWidth !== 0) {
+          const canvas = document.createElement('canvas');
+          canvas.width = watermarkImg.naturalWidth;
+          canvas.height = watermarkImg.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(watermarkImg, 0, 0);
+            const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            const data = imgData.data;
+            for (let i = 0; i < data.length; i += 4) {
+              const r = data[i];
+              const g = data[i+1];
+              const b = data[i+2];
+              if (r > 240 && g > 240 && b > 240) {
+                data[i+3] = 0;
+              } else {
+                data[i+3] = Math.round(data[i+3] * 0.10);
+              }
             }
+            ctx.putImageData(imgData, 0, 0);
+            cachedWatermarkDataUrl = canvas.toDataURL('image/png');
           }
-          ctx.putImageData(imgData, 0, 0);
-          const wmBase64 = canvas.toDataURL('image/png');
-          const wmSize = 140;
-          doc.addImage(wmBase64, 'PNG', (210 - wmSize)/2, (148 - wmSize)/2 + 5, wmSize, wmSize);
         }
+      }
+      if (cachedWatermarkDataUrl) {
+        const wmSize = 140;
+        doc.addImage(cachedWatermarkDataUrl, 'PNG', (210 - wmSize)/2, (148 - wmSize)/2 + 5, wmSize, wmSize);
       }
     } catch (err) {
       console.warn('Failed to add watermark to PDF', err);
@@ -734,19 +763,6 @@
     });
   }
 
-  function getStockExpiryStatus(expiryDate: string | undefined): '' | 'expired' | 'expiring' {
-    if (!expiryDate) return '';
-    const expiry = new Date(expiryDate);
-    if (isNaN(expiry.getTime())) return '';
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    if (expiry < today) return 'expired';
-    const thresholdDays = parseInt($currentSettings.expiry_days_threshold ?? '90', 10) || 90;
-    const cutoff = new Date(today.getTime() + thresholdDays * 86400000);
-    if (expiry <= cutoff) return 'expiring';
-    return '';
-  }
-
   function clickOutside(node: HTMLElement, callback: () => void) {
     const handleOutsideClick = (e: MouseEvent) => {
       if (node && !node.contains(e.target as Node)) {
@@ -793,7 +809,7 @@
                 <input id="stock-browse-input" type="text" placeholder="Search stock by name, batch, or category... (press /)" bind:value={stockBrowseQuery} style="padding: 9px 13px; font-size: 13px; border-radius: var(--radius-sm); width: 100%;">
                 
                 <div style="flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 10px; align-content: start; padding: 2px;">
-                    {#each filteredBrowseStock as row}
+                    {#each visibleBrowseStock as row (row.id)}
                         <!-- svelte-ignore a11y-click-events-have-key-events -->
                         <!-- svelte-ignore a11y-no-static-element-interactions -->
                         <div class="stock-card" class:in-cart={cartQtyByStockId[row.id] > 0} on:click={() => addInventoryItem(row)}>
@@ -806,9 +822,9 @@
                                 </div>
                                 <div class="stock-card-meta" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                                   <span>{row.category || 'Tablet'} • {row.batch_no || 'N/A'}</span>
-                                  {#if getStockExpiryStatus(row.expiry_date) === 'expired'}
+                                  {#if stockExpiryStatusById[row.id] === 'expired'}
                                     <span class="expiry-dot expired" title="Expired ({row.expiry_date})">EXP</span>
-                                  {:else if getStockExpiryStatus(row.expiry_date) === 'expiring'}
+                                  {:else if stockExpiryStatusById[row.id] === 'expiring'}
                                     <span class="expiry-dot expiring" title="Expiring soon ({row.expiry_date})">SOON</span>
                                   {/if}
                                 </div>
@@ -821,6 +837,13 @@
                             </div>
                         </div>
                     {/each}
+                    {#if remainingBrowseStockCount > 0}
+                        <div style="grid-column: 1 / -1; display: flex; justify-content: center; padding: 8px 0;">
+                          <button type="button" class="btn-secondary" style="font-size: 12px;" on:click={() => posRenderLimit += POS_PAGE_SIZE}>
+                            Show {Math.min(POS_PAGE_SIZE, remainingBrowseStockCount)} more ({remainingBrowseStockCount} remaining)
+                          </button>
+                        </div>
+                    {/if}
                     {#if filteredBrowseStock.length === 0}
                         <div class="empty-state-box" style="grid-column: 1 / -1;">
                             <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
@@ -874,9 +897,9 @@
                             <tr>
                                 <th style="padding: 8px 8px;">Item</th>
                                 <th style="padding: 8px 4px; text-align: center; width: 88px;">Qty</th>
-                                <th style="padding: 8px 6px; text-align: right; width: 62px;">Buy</th>
-                                <th style="padding: 8px 6px; text-align: right; width: 72px;">Sell</th>
-                                <th style="padding: 8px 8px; text-align: right; width: 76px;">Total</th>
+                                <th style="padding: 8px 6px; text-align: right; width: 74px;">Buy</th>
+                                <th style="padding: 8px 6px; text-align: right; width: 68px;">Sell</th>
+                                <th style="padding: 8px 8px; text-align: right; width: 88px;">Total</th>
                                 <th style="padding: 8px 4px; text-align: center; width: 30px;"></th>
                             </tr>
                         </thead>
@@ -934,7 +957,7 @@
                             style="padding: 6px 8px; font-size: 12px; text-align: center; height: 34px;" bind:value={customQty}>
                     </div>
                     <div class="form-group" style="flex: 0.8; margin-bottom: 0;">
-                        <label for="bill-custom-price" style="font-size: 11px;">Price (₹)</label>
+                        <label for="bill-custom-price" style="font-size: 11px;">Price (Rs.)</label>
                         <input type="number" id="bill-custom-price" placeholder="0.00" min="0"
                             style="padding: 6px 8px; font-size: 12px; text-align: right; height: 34px;" bind:value={customPrice}>
                     </div>
@@ -983,7 +1006,7 @@
                                     style="width: 48px; padding: 3px 5px; font-size: 12px; text-align: right;">
                                 <span>%</span>
                                 <span style="margin: 0 2px; color: var(--border-strong);">|</span>
-                                <span>₹</span>
+                                <span>Rs.</span>
                                 <input type="number" id="bill-discount" min="0" bind:value={billDiscount} on:input={onDiscountAmountChange}
                                     style="width: 60px; padding: 3px 5px; font-size: 12px; text-align: right;">
                             </div>
@@ -1065,7 +1088,7 @@
                         <th style="width: 96px;">Date</th>
                         <th>Patient</th>
                         <th style="width: 150px;">Remarks</th>
-                        <th style="text-align: right; width: 92px;">Amount</th>
+                        <th style="text-align: right; width: 110px;">Amount</th>
                         <th style="text-align: center; width: 96px;">Method</th>
                         <th style="text-align: center; width: 84px;">Status</th>
                         <th style="text-align: right; width: 175px;">Actions</th>
@@ -1160,15 +1183,13 @@
     flex-direction: column;
     justify-content: space-between;
     gap: 10px;
-    transition: border-color 0.15s ease, transform 0.12s ease, box-shadow 0.15s ease;
+    transition: border-color 0.12s ease;
   }
   .stock-card:hover {
     border-color: var(--primary);
-    box-shadow: var(--shadow-md);
-    transform: translateY(-1px);
   }
   .stock-card:active {
-    transform: translateY(0);
+    background: var(--primary-soft);
   }
   .stock-card.in-cart {
     border-color: var(--primary);

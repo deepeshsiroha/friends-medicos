@@ -153,15 +153,15 @@
                       <input type="number" id="edit-stock-qty" min="1" bind:value={qty}>
                   </div>
                   <div class="form-group" style="flex:1; margin-bottom:0;">
-                      <label for="edit-stock-price">Buying Price (₹)</label>
+                      <label for="edit-stock-price">Buying Price (Rs.)</label>
                       <input type="number" id="edit-stock-price" min="0" step="any" bind:value={unitPrice}>
                   </div>
                   <div class="form-group" style="flex:1; margin-bottom:0;">
-                      <label for="edit-stock-selling">Selling Price (₹)</label>
+                      <label for="edit-stock-selling">Selling Price (Rs.)</label>
                       <input type="number" id="edit-stock-selling" min="0" step="any" bind:value={sellingPrice}>
                   </div>
                   <div class="form-group" style="flex:1; margin-bottom:0;">
-                      <label for="edit-stock-mrp">MRP (₹)</label>
+                      <label for="edit-stock-mrp">MRP (Rs.)</label>
                       <input type="number" id="edit-stock-mrp" min="0" step="any" bind:value={mrp}>
                   </div>
               </div>

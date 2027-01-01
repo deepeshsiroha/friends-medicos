@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, tick } from 'svelte';
   import { Chart } from 'chart.js/auto';
   import { analyticsData, formatINR } from '../store';
 
@@ -85,9 +85,15 @@
     return date.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
   }
 
-  // Watch analyticsData and trendMode changes to render/update charts
-  $: if ($analyticsData && trendMode && (revenueCanvas || medicinesCanvas || monthlyProfitCanvas)) {
-    setTimeout(renderCharts, 50); // slight delay to ensure canvases are in DOM
+  // Watch analyticsData and trendMode changes to render/update charts without redundant delays
+  let lastDataRef: any = null;
+  let lastTrendMode = '';
+  $: if ($analyticsData && (revenueCanvas || medicinesCanvas || monthlyProfitCanvas)) {
+    if ($analyticsData !== lastDataRef || trendMode !== lastTrendMode) {
+      lastDataRef = $analyticsData;
+      lastTrendMode = trendMode;
+      tick().then(renderCharts);
+    }
   }
 
   let themeObserver: MutationObserver | null = null;
@@ -131,7 +137,7 @@
         data: {
           labels,
           datasets: [{
-            label: 'Paid Revenue (₹)',
+            label: 'Paid Revenue (Rs.)',
             data,
             borderColor: palette.line,
             backgroundColor: palette.fill,
@@ -143,6 +149,7 @@
           }]
         },
         options: {
+          animation: false,
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
@@ -164,7 +171,7 @@
               ticks: {
                 color: palette.text,
                 font: { size: 11 },
-                callback: (val) => '₹' + Number(val).toLocaleString('en-IN')
+                callback: (val) => 'Rs. ' + Number(val).toLocaleString('en-IN')
               }
             }
           }
@@ -194,6 +201,7 @@
           }]
         },
         options: {
+          animation: false,
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
@@ -230,13 +238,14 @@
         data: {
           labels,
           datasets: [{
-            label: 'Net Profit (₹)',
+            label: 'Net Profit (Rs.)',
             data,
             backgroundColor: colors,
             borderRadius: 6
           }]
         },
         options: {
+          animation: false,
           responsive: true,
           maintainAspectRatio: false,
           plugins: {
@@ -260,7 +269,7 @@
                 font: { size: 11 },
                 callback: (val) => {
                   const n = Number(val);
-                  return (n < 0 ? '-₹' : '₹') + Math.abs(n).toLocaleString('en-IN');
+                  return (n < 0 ? '-Rs. ' : 'Rs. ') + Math.abs(n).toLocaleString('en-IN');
                 }
               }
             }
@@ -687,10 +696,11 @@
     margin-bottom: 6px;
   }
   .kpi-value {
-    font-size: 22px;
+    font-size: 20px;
     font-weight: 800;
     margin-bottom: 4px;
     letter-spacing: -0.3px;
+    white-space: nowrap;
   }
   .kpi-subtext {
     font-size: 11px;
