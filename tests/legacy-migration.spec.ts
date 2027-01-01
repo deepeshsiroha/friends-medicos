@@ -97,6 +97,13 @@ test.describe('Legacy Client Dataset Compatibility', () => {
     await expect(page.locator('#set-pharmacy-license')).toHaveValue('DL-OLD-99');
     await expect(page.locator('#set-pharmacy-license')).toBeDisabled();
 
+    // Saving alert settings must never overwrite read-only pharmacy/legal fields
+    await page.fill('#set-low-stock', '15');
+    await page.locator('button', { hasText: 'Save Configuration Settings' }).click();
+    await expect(page.locator('#set-pharmacy-license')).toHaveValue('DL-OLD-99');
+    await expect(page.locator('#app-title-header')).toHaveText('Legacy Pharma Store');
+    await expect(page.locator('#set-low-stock')).toHaveValue('15');
+
     await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Stock Inventory' }).click();
     const row = page.locator('#inventory-table tr', { hasText: 'Old Med A' });
@@ -110,9 +117,9 @@ test.describe('Legacy Client Dataset Compatibility', () => {
   test('Counts legacy UPI / GPay sales and keeps supplier ledger consistent', async () => {
     await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Analytics Dashboard' }).click();
-    await expect(page.locator('#analytics-tab .kpi-grid')).toContainText('UPI: ₹100.00');
-    await expect(page.locator('#analytics-tab .kpi-grid')).toContainText('Cash: ₹100.00');
-    await expect(page.locator('#analytics-tab .kpi-grid')).toContainText('Card: ₹0.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('UPI: ₹100.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Cash: ₹100.00');
+    await expect(page.locator('#analytics-tab .kpi-grid').first()).toContainText('Card: ₹0.00');
 
     await page.locator('#drawer-toggle').click();
     await page.locator('button.sidebar-btn', { hasText: 'Suppliers Ledger' }).click();
@@ -171,6 +178,8 @@ test.describe('Legacy Client Dataset Compatibility', () => {
     expect(fs.existsSync(backupsDir)).toBe(true);
     const backupFiles = fs.readdirSync(backupsDir).filter(f => f.startsWith('friendsmedicos_data_v') && f.endsWith('.db'));
     expect(backupFiles).toHaveLength(1);
+    const dailyBackups = fs.readdirSync(backupsDir).filter(f => f.startsWith('friendsmedicos_data_daily_') && f.endsWith('.db'));
+    expect(dailyBackups).toHaveLength(1);
     const backupDbPath = path.join(backupsDir, backupFiles[0]);
     const checkBackupScript = `
       const Database = require(process.env.SQLITE_MODULE_PATH);

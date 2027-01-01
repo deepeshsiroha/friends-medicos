@@ -21,6 +21,7 @@
   let billTotalCost = 0; // For user reference only
 
   let currentSubTab = 'pos'; // 'pos' or 'history'
+  let editBillId: number | null = null;
 
   let billItems: any[] = [];
   
@@ -29,8 +30,41 @@
   let customQty = 1;
   let customPrice = '';
 
+  const MONTHS = [
+    { value: '01', label: 'January' },
+    { value: '02', label: 'February' },
+    { value: '03', label: 'March' },
+    { value: '04', label: 'April' },
+    { value: '05', label: 'May' },
+    { value: '06', label: 'June' },
+    { value: '07', label: 'July' },
+    { value: '08', label: 'August' },
+    { value: '09', label: 'September' },
+    { value: '10', label: 'October' },
+    { value: '11', label: 'November' },
+    { value: '12', label: 'December' }
+  ];
+
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const currentYear = todayIST.substring(0, 4);
+  const currentMonth = todayIST.substring(5, 7);
+
   let billSearchQuery = '';
+  let statusFilter: 'All' | 'Paid' | 'Unpaid' = 'All';
+  let historyYear = 'All';
+  let historyMonth = 'All';
+  let availableYears: string[] = [currentYear];
   let debounceTimeout: any;
+
+  $: historyFilteredTotal = $billingHistory.reduce((sum, r) => sum + (parseFloat(r.total) || 0), 0);
+  $: isHistoryPeriodFiltered = historyYear !== 'All' || historyMonth !== 'All';
+  $: selectedPeriodLabel = (() => {
+    const mObj = MONTHS.find(m => m.value === historyMonth);
+    if (historyYear !== 'All' && mObj) return `${mObj.label} ${historyYear}`;
+    if (historyYear !== 'All') return historyYear;
+    if (mObj) return mObj.label;
+    return '';
+  })();
 
   let mobileSuggestions: any[] = [];
   let showMobileSuggest = false;
@@ -71,12 +105,13 @@
     const existingIdx = billItems.findIndex(item => item.inventory_id === row.id);
     if (existingIdx !== -1) {
       const nextQty = billItems[existingIdx].qty + 1;
-      if (nextQty > row.remaining_qty) {
-        showToast(`Only ${row.remaining_qty} units of ${row.item_name} available in stock.`);
+      const availableQty = billItems[existingIdx].max_qty ?? row.remaining_qty;
+      if (nextQty > availableQty) {
+        showToast(`Only ${availableQty} units of ${row.item_name} available in stock.`);
         return;
       }
       billItems[existingIdx].qty = nextQty;
-      billItems[existingIdx].max_qty = row.remaining_qty;
+      billItems[existingIdx].max_qty = availableQty;
       billItems = [...billItems];
       calculateTotals();
       inventorySearchQuery = '';
@@ -130,12 +165,17 @@
 
   let unsubCustomerSearch: (() => void) | undefined;
   let unsubBillDetails: (() => void) | undefined;
+  let unsubBillYears: (() => void) | undefined;
 
   onMount(() => {
     // Initial fetch for billing list
-    ipcRenderer.send('get-bills');
     unsubCustomerSearch = ipcRenderer.on('customers-search-data', handleCustomerSearchData);
     unsubBillDetails = ipcRenderer.on('bill-details-data', handleBillDetailsData);
+    unsubBillYears = ipcRenderer.on('bill-years-data', (_event: any, years: string[]) => {
+      if (Array.isArray(years) && years.length > 0) availableYears = years;
+    });
+    ipcRenderer.send('get-bills');
+    ipcRenderer.send('get-bill-years');
     window.addEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
     window.addEventListener('bill-saved-clear-form', handleBillSavedClearForm);
   });
@@ -143,6 +183,7 @@
   onDestroy(() => {
     if (unsubCustomerSearch) unsubCustomerSearch();
     if (unsubBillDetails) unsubBillDetails();
+    if (unsubBillYears) unsubBillYears();
     window.removeEventListener('auto-print-invoice-saved', handleAutoPrintOnSave);
     window.removeEventListener('bill-saved-clear-form', handleBillSavedClearForm);
   });
@@ -337,10 +378,11 @@
       remarks: billRemarks
     };
 
-    ipcRenderer.send('save-bill', { bill, items: billItems });
+    ipcRenderer.send('save-bill', { bill, items: billItems, editBillId });
   }
 
   function clearForm() {
+    editBillId = null;
     billMobile = '';
     billName = '';
     billPaymentMethod = 'Cash';
@@ -356,27 +398,120 @@
     showMobileSuggest = false;
   }
 
+  function fetchFilteredBills() {
+    const term = billSearchQuery.trim();
+    const year = historyYear === 'All' ? '' : historyYear;
+    const month = historyMonth === 'All' ? '' : historyMonth;
+    if (term) {
+      ipcRenderer.send('search-bills', { term, statusFilter, year, month });
+    } else {
+      ipcRenderer.send('get-bills', { statusFilter, year, month });
+    }
+  }
+
+  function setStatusFilter(next: 'All' | 'Paid' | 'Unpaid') {
+    statusFilter = next;
+    fetchFilteredBills();
+  }
+
+  function setHistoryThisMonth() {
+    historyYear = currentYear;
+    historyMonth = currentMonth;
+    fetchFilteredBills();
+  }
+
+  function resetHistoryPeriod() {
+    historyYear = 'All';
+    historyMonth = 'All';
+    fetchFilteredBills();
+  }
+
   function searchInvoices() {
     clearTimeout(debounceTimeout);
     debounceTimeout = setTimeout(() => {
-      if (billSearchQuery.trim()) {
-        ipcRenderer.send('search-bills', billSearchQuery.trim());
-      } else {
-        ipcRenderer.send('get-bills');
-      }
+      fetchFilteredBills();
     }, 300);
+  }
+
+  function editInvoice(row: any) {
+    editBillId = row.id;
+    billMobile = row.patient_mobile || '';
+    billName = row.patient_name || '';
+    billPaymentMethod = row.payment_method === 'UPI / GPay' || row.payment_method === 'Online'
+      ? 'UPI'
+      : (row.payment_method || 'Cash');
+    billPaymentStatus = row.payment_status || 'Paid';
+    billRemarks = row.remarks || '';
+    billDiscount = parseFloat(row.discount) || 0;
+    discountMode = 'amount';
+
+    billItems = (row.items || []).map((item: any) => {
+      const matchedStock = item.inventory_id
+        ? $stockRows.find((s: any) => s.id === item.inventory_id)
+        : null;
+      const qty = parseInt(item.qty, 10) || 1;
+      const maxQty = matchedStock
+        ? (matchedStock.remaining_qty + qty)
+        : (item.inventory_id ? qty : 9999);
+      return {
+        inventory_id: item.inventory_id || null,
+        item_name: item.item_name,
+        qty,
+        buying_price: item.buying_price ?? matchedStock?.unit_price ?? item.unit_price ?? 0,
+        unit_price: parseFloat(item.unit_price) || 0,
+        gst_rate: matchedStock?.gst_rate ?? 12.0,
+        total: parseFloat(item.total) || 0,
+        cgst_amount: parseFloat(item.cgst_amount) || 0,
+        sgst_amount: parseFloat(item.sgst_amount) || 0,
+        max_qty: maxQty
+      };
+    });
+
+    calculateTotals();
+    currentSubTab = 'pos';
+    showToast(`Editing invoice INV-${row.id}`);
+  }
+
+  function changePaymentMethod(row: any, nextMethod: string) {
+    const normalizedCurrent = row.payment_method === 'UPI / GPay' || row.payment_method === 'Online'
+      ? 'UPI'
+      : row.payment_method;
+    if (nextMethod === normalizedCurrent) return;
+    ipcRenderer.send('update-bill-method', {
+      billId: row.id,
+      paymentMethod: nextMethod,
+      term: billSearchQuery.trim(),
+      statusFilter,
+      year: historyYear === 'All' ? '' : historyYear,
+      month: historyMonth === 'All' ? '' : historyMonth
+    });
+    showToast(`INV-${row.id} payment method changed to ${nextMethod}`);
   }
 
   function togglePaymentStatus(row: any) {
     const nextStatus = row.payment_status === 'Paid' ? 'Unpaid' : 'Paid';
     if (confirm(`Do you want to change payment status of INV-${row.id} to ${nextStatus}?`)) {
-      ipcRenderer.send('toggle-bill-status', { billId: row.id, status: nextStatus });
+      ipcRenderer.send('toggle-bill-status', {
+        billId: row.id,
+        status: nextStatus,
+        term: billSearchQuery.trim(),
+        statusFilter,
+        year: historyYear === 'All' ? '' : historyYear,
+        month: historyMonth === 'All' ? '' : historyMonth
+      });
     }
   }
 
   function deleteInvoice(row: any) {
     if (confirm(`Are you sure you want to delete invoice INV-${row.id}?`)) {
-      ipcRenderer.send('delete-bill', row.id);
+      ipcRenderer.send('delete-bill', {
+        billId: row.id,
+        term: billSearchQuery.trim(),
+        statusFilter,
+        year: historyYear === 'All' ? '' : historyYear,
+        month: historyMonth === 'All' ? '' : historyMonth
+      });
+      ipcRenderer.send('get-bill-years');
       showToast("Invoice deleted successfully!");
     }
   }
@@ -608,11 +743,19 @@
 <div id="billing-tab" class="tab-content active">
     <div class="billing-top-bar" style="margin-bottom: 15px; display: flex; gap: 10px;">
         <button class="btn-sub-tab {currentSubTab === 'pos' ? 'active' : ''}" on:click={() => currentSubTab = 'pos'}>Point of Sale</button>
-        <button class="btn-sub-tab {currentSubTab === 'history' ? 'active' : ''}" on:click={() => currentSubTab = 'history'}>Billing History</button>
+        <button class="btn-sub-tab {currentSubTab === 'history' ? 'active' : ''}" on:click={() => { currentSubTab = 'history'; ipcRenderer.send('get-bill-years'); fetchFilteredBills(); }}>Billing History</button>
     </div>
 
     {#if currentSubTab === 'pos'}
-    <div class="split-viewport" style="display: flex; gap: 20px; height: calc(100% - 50px);">
+    {#if editBillId !== null}
+      <div id="bill-edit-banner" style="margin-bottom: 12px; padding: 10px 14px; border-radius: 8px; background: rgba(245, 158, 11, 0.15); border: 1px solid var(--edit-mode); display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <span style="font-size: 13px; font-weight: 600; color: var(--text);">
+          Editing Invoice <strong>INV-{editBillId}</strong> — saving will update stock and customer totals automatically.
+        </span>
+        <button type="button" class="btn-secondary" on:click={clearForm} style="padding: 5px 12px; font-size: 12px;">Cancel Edit</button>
+      </div>
+    {/if}
+    <div class="split-viewport" style="display: flex; gap: 20px; height: calc(100% - {editBillId !== null ? '100px' : '50px'});">
 
         <!-- Left Side: Stock Browser Grid -->
         <div style="flex: 1.2; display: flex; flex-direction: column; gap: 15px; overflow: hidden; position: relative; z-index: 10;">
@@ -805,7 +948,7 @@
 
                 <button class="btn-primary" on:click={submitGenerateBill}
                     style="width: 100%; margin-top: 5px; font-size: 14px; padding: 10px 0; border-radius: 8px;">
-                    Generate Bill & Print Receipt
+                    {editBillId !== null ? `Update Bill INV-${editBillId} & Print Receipt` : 'Generate Bill & Print Receipt'}
                 </button>
             </div>
         </div>
@@ -816,12 +959,42 @@
     <!-- Billing History -->
     <div class="card" style="flex: 1; display: flex; flex-direction: column; padding: 20px; gap: 15px; height: calc(100% - 50px);">
         <header
-            style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
-            <h2 style="margin: 0; font-size: 18px; font-family: 'Outfit', sans-serif;">Billing History</h2>
-            <div style="display: flex; gap: 10px; align-items: center;">
+            style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; border-bottom: 1px solid var(--border); padding-bottom: 10px;">
+            <div style="display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;">
+                <h2 style="margin: 0; font-size: 18px; font-family: 'Outfit', sans-serif;">Billing History</h2>
+                <span id="billing-history-summary" style="font-size: 12px; color: var(--text-muted);">
+                    {$billingHistory.length} bill{$billingHistory.length === 1 ? '' : 's'} • Total: <strong>₹{historyFilteredTotal.toFixed(2)}</strong>
+                </span>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <div class="bill-status-toggle" role="group" aria-label="Filter bills by payment status">
+                    <button type="button" class:active={statusFilter === 'All'} on:click={() => setStatusFilter('All')}>All</button>
+                    <button type="button" class:active={statusFilter === 'Paid'} on:click={() => setStatusFilter('Paid')}>Paid</button>
+                    <button type="button" class:active={statusFilter === 'Unpaid'} on:click={() => setStatusFilter('Unpaid')}>Unpaid</button>
+                </div>
+                <select id="bill-month-select" bind:value={historyMonth} on:change={fetchFilteredBills}
+                    style="width: auto; min-width: 118px; padding: 5px 8px; font-size: 12px; border-radius: 6px; margin: 0;">
+                    <option value="All">All Months</option>
+                    {#each MONTHS as m}
+                        <option value={m.value}>{m.label}</option>
+                    {/each}
+                </select>
+                <select id="bill-year-select" bind:value={historyYear} on:change={fetchFilteredBills}
+                    style="width: auto; min-width: 82px; padding: 5px 8px; font-size: 12px; border-radius: 6px; margin: 0;">
+                    <option value="All">All Years</option>
+                    {#each availableYears as yr}
+                        <option value={yr}>{yr}</option>
+                    {/each}
+                </select>
+                {#if historyYear !== currentYear || historyMonth !== currentMonth}
+                    <button type="button" class="btn-secondary" on:click={setHistoryThisMonth} style="padding: 5px 10px; font-size: 12px;">This Month</button>
+                {/if}
+                {#if isHistoryPeriodFiltered}
+                    <button type="button" class="btn-secondary" on:click={resetHistoryPeriod} style="padding: 5px 10px; font-size: 12px;">All Time</button>
+                {/if}
                 <input type="text" id="bill-search-input" on:input={searchInvoices} bind:value={billSearchQuery}
                     placeholder="Search patient name or mobile..."
-                    style="width: 230px; padding: 6px 12px; font-size: 12px; border-radius: 6px; margin: 0;">
+                    style="width: 200px; padding: 6px 10px; font-size: 12px; border-radius: 6px; margin: 0;">
                 <button class="btn-primary" on:click={exportToExcel} style="background: var(--primary); padding: 6px 12px; font-size: 12px;">Export Excel</button>
             </div>
         </header>
@@ -835,9 +1008,9 @@
                         <th style="padding: 5px 8px;">Patient</th>
                         <th style="padding: 5px 8px; width: 140px;">Remarks</th>
                         <th style="padding: 5px 8px; text-align: right; width: 75px;">Amount</th>
-                        <th style="padding: 5px 8px; text-align: center; width: 70px;">Method</th>
+                        <th style="padding: 5px 8px; text-align: center; width: 88px;">Method</th>
                         <th style="padding: 5px 8px; text-align: center; width: 75px;">Status</th>
-                        <th style="padding: 5px 8px; text-align: right; width: 140px;">Actions</th>
+                        <th style="padding: 5px 8px; text-align: right; width: 175px;">Actions</th>
                     </tr>
                 </thead>
                 <tbody id="billing-history-table-body">
@@ -852,7 +1025,18 @@
                             {row.remarks || '--'}
                         </td>
                         <td style="padding: 5px 8px; text-align: right; font-weight: 500;">₹{row.total.toFixed(2)}</td>
-                        <td style="padding: 5px 8px; text-align: center;">{row.payment_method}</td>
+                        <td style="padding: 5px 8px; text-align: center;">
+                            <select
+                                class="payment-method-select"
+                                aria-label="Payment method for INV-{row.id}"
+                                value={row.payment_method === 'UPI / GPay' || row.payment_method === 'Online' ? 'UPI' : row.payment_method}
+                                on:change={(e) => changePaymentMethod(row, e.currentTarget.value)}
+                            >
+                                <option value="Cash">Cash</option>
+                                <option value="UPI">UPI</option>
+                                <option value="Card">Card</option>
+                            </select>
+                        </td>
                         <td style="padding: 5px 8px; text-align: center;">
                             <!-- svelte-ignore a11y-click-events-have-key-events -->
                             <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -863,7 +1047,10 @@
                             </span>
                         </td>
                         <td style="padding: 5px 8px; text-align: right;">
-                            <div style="display: flex; gap: 8px; justify-content: flex-end; font-size: 12px;">
+                            <div style="display: flex; gap: 8px; justify-content: flex-end; align-items: center; font-size: 12px;">
+                            <!-- svelte-ignore a11y-click-events-have-key-events -->
+                            <!-- svelte-ignore a11y-no-static-element-interactions -->
+                            <span class="action-link" on:click={() => editInvoice(row)}>Edit</span>
                             <!-- svelte-ignore a11y-click-events-have-key-events -->
                             <!-- svelte-ignore a11y-no-static-element-interactions -->
                             <span class="action-link" on:click={() => viewInvoice(row)}>View</span>
@@ -880,7 +1067,13 @@
                     {#if $billingHistory.length === 0}
                     <tr>
                         <td colspan="8" style="text-align: center; color: var(--text-muted); padding: 30px;">
-                        No invoices generated.
+                        {#if statusFilter === 'Paid'}
+                          No paid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                        {:else if statusFilter === 'Unpaid'}
+                          No unpaid invoices found{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                        {:else}
+                          No invoices generated{selectedPeriodLabel ? ` for ${selectedPeriodLabel}` : ''}.
+                        {/if}
                         </td>
                     </tr>
                     {/if}
@@ -890,3 +1083,51 @@
     </div>
     {/if}
 </div>
+
+<style>
+  .bill-status-toggle {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--bg);
+    height: 30px;
+  }
+  .bill-status-toggle button {
+    background: transparent;
+    border: none;
+    border-right: 1px solid var(--border);
+    padding: 0 12px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .bill-status-toggle button:last-child {
+    border-right: none;
+  }
+  .bill-status-toggle button:hover:not(.active) {
+    background: var(--table-hover-bg);
+    color: var(--text);
+  }
+  .bill-status-toggle button.active {
+    background: var(--primary);
+    color: white;
+  }
+  .payment-method-select {
+    width: auto;
+    min-width: 72px;
+    padding: 3px 6px;
+    font-size: 11px;
+    font-weight: 600;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--surface-bg);
+    color: var(--text);
+    cursor: pointer;
+  }
+  .payment-method-select:hover {
+    border-color: var(--primary);
+  }
+</style>

@@ -18,7 +18,29 @@ function getISTDateTimeString() {
   return isoStr.substring(0, 10) + ' ' + isoStr.substring(11, 19);
 }
 
-const MAX_DB_BACKUPS = 5;
+const MAX_VERSION_BACKUPS = 3;
+const MAX_DAILY_BACKUPS = 7;
+
+function pruneBackups(backupsDir, prefix, maxKeep) {
+  const files = fs
+    .readdirSync(backupsDir)
+    .filter((file) => file.startsWith(prefix) && file.endsWith('.db'))
+    .map((file) => {
+      const fullPath = path.join(backupsDir, file);
+      return { fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
+    })
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+  for (const stale of files.slice(maxKeep)) {
+    fs.unlinkSync(stale.fullPath);
+    for (const sidecar of ['-wal', '-shm']) {
+      const staleSidecar = stale.fullPath + sidecar;
+      if (fs.existsSync(staleSidecar)) {
+        fs.unlinkSync(staleSidecar);
+      }
+    }
+  }
+}
 
 function backupDatabaseBeforeMigration(userDataDir, targetDbPath) {
   try {
@@ -51,27 +73,33 @@ function backupDatabaseBeforeMigration(userDataDir, targetDbPath) {
       console.log('Created pre-migration database backup:', backupBase);
     }
 
-    // Prune older backup sets, keeping the latest MAX_DB_BACKUPS
-    const dbBackups = fs
-      .readdirSync(backupsDir)
-      .filter((file) => file.startsWith('friendsmedicos_data_v') && file.endsWith('.db'))
-      .map((file) => {
-        const fullPath = path.join(backupsDir, file);
-        return { fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs };
-      })
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-    for (const stale of dbBackups.slice(MAX_DB_BACKUPS)) {
-      fs.unlinkSync(stale.fullPath);
-      for (const sidecar of ['-wal', '-shm']) {
-        const staleSidecar = stale.fullPath + sidecar;
-        if (fs.existsSync(staleSidecar)) {
-          fs.unlinkSync(staleSidecar);
-        }
-      }
-    }
+    pruneBackups(backupsDir, 'friendsmedicos_data_v', MAX_VERSION_BACKUPS);
   } catch (err) {
     console.error('Pre-migration database backup failed:', err);
+  }
+}
+
+function createDailyBackup(userDataDir, database) {
+  try {
+    const backupsDir = path.join(userDataDir, 'backups');
+    if (!fs.existsSync(backupsDir)) {
+      fs.mkdirSync(backupsDir, { recursive: true });
+    }
+    const dateStr = getISTDateTimeString().substring(0, 10);
+    const dailyPath = path.join(backupsDir, `friendsmedicos_data_daily_${dateStr}.db`);
+    if (fs.existsSync(dailyPath)) {
+      return;
+    }
+    database.backup(dailyPath)
+      .then(() => {
+        console.log('Created daily database backup:', dailyPath);
+        pruneBackups(backupsDir, 'friendsmedicos_data_daily_', MAX_DAILY_BACKUPS);
+      })
+      .catch((err) => {
+        console.error('Daily database backup failed:', err);
+      });
+  } catch (err) {
+    console.error('Daily database backup failed:', err);
   }
 }
 
@@ -82,6 +110,7 @@ backupDatabaseBeforeMigration(userDataDir, dbPath);
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+createDailyBackup(userDataDir, db);
 
 let mainWindow;
 
@@ -567,20 +596,75 @@ ipcMain.on('save-bill', (event, { bill, items, editBillId }) => {
 
   try {
     const billId = executeTransaction();
-    event.reply('bill-save-status', { success: true, id: billId });
+    event.reply('bill-save-status', { success: true, id: billId, updated: Boolean(editBillId) });
   } catch (err) {
     console.error("Failed to save bill:", err);
     event.reply('bill-save-status', { success: false, error: err.message });
   }
 });
 
-ipcMain.on('get-bills', (event) => {
+function fetchBills({ term = '', statusFilter = 'All', year = '', month = '' } = {}) {
+  const cleanTerm = String(term || '').trim();
+  const safeStatus = statusFilter === 'Paid' || statusFilter === 'Unpaid' ? statusFilter : 'All';
+  const safeYear = /^\d{4}$/.test(String(year || '')) ? String(year) : '';
+  const paddedMonth = month != null && month !== '' && month !== 'All' ? String(month).padStart(2, '0') : '';
+  const safeMonth = /^(0[1-9]|1[0-2])$/.test(paddedMonth) ? paddedMonth : '';
+
+  const conditions = [];
+  const params = [];
+
+  if (cleanTerm) {
+    conditions.push('(patient_name LIKE ? OR patient_mobile LIKE ?)');
+    params.push(`%${cleanTerm}%`, `%${cleanTerm}%`);
+  }
+  if (safeStatus !== 'All') {
+    conditions.push('payment_status = ?');
+    params.push(safeStatus);
+  }
+  if (safeYear && safeMonth) {
+    conditions.push("strftime('%Y-%m', bill_date) = ?");
+    params.push(`${safeYear}-${safeMonth}`);
+  } else if (safeYear) {
+    conditions.push("strftime('%Y', bill_date) = ?");
+    params.push(safeYear);
+  } else if (safeMonth) {
+    conditions.push("strftime('%m', bill_date) = ?");
+    params.push(safeMonth);
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  // Never truncate Unpaid bills or explicit month/year views
+  const hasPeriodFilter = Boolean(safeYear || safeMonth);
+  const limitClause = safeStatus === 'Unpaid' || hasPeriodFilter ? '' : 'LIMIT 100';
+  const bills = db.prepare(`SELECT * FROM bills ${whereClause} ORDER BY bill_date DESC ${limitClause}`).all(...params);
+  const getBillItems = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?');
+  for (const bill of bills) {
+    bill.items = getBillItems.all(bill.id);
+  }
+  return bills;
+}
+
+ipcMain.on('get-bill-years', (event) => {
   try {
-    const bills = db.prepare('SELECT * FROM bills ORDER BY bill_date DESC LIMIT 100').all();
-    for (const bill of bills) {
-      bill.items = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(bill.id);
+    const currentYear = getISTDateTimeString().substring(0, 4);
+    const rows = db.prepare("SELECT DISTINCT strftime('%Y', bill_date) as year FROM bills WHERE bill_date IS NOT NULL ORDER BY year DESC").all();
+    const yearSet = new Set([currentYear]);
+    for (const r of rows) {
+      if (r.year && /^\d{4}$/.test(r.year)) yearSet.add(r.year);
     }
-    event.reply('bills-data', bills);
+    event.reply('bill-years-data', Array.from(yearSet).sort((a, b) => b.localeCompare(a)));
+  } catch (err) {
+    console.error("Failed to fetch bill years:", err);
+    event.reply('bill-years-data', [getISTDateTimeString().substring(0, 4)]);
+  }
+});
+
+ipcMain.on('get-bills', (event, payload) => {
+  try {
+    const statusFilter = typeof payload === 'string' ? payload : (payload && payload.statusFilter) || 'All';
+    const year = payload && typeof payload === 'object' ? payload.year : '';
+    const month = payload && typeof payload === 'object' ? payload.month : '';
+    event.reply('bills-data', fetchBills({ statusFilter, year, month }));
   } catch (err) {
     console.error("Failed to fetch bills:", err);
     event.reply('bills-data', []);
@@ -602,24 +686,25 @@ ipcMain.on('get-bill-details', (event, id) => {
   }
 });
 
-ipcMain.on('search-bills', (event, term) => {
+ipcMain.on('search-bills', (event, payload) => {
   try {
-    const bills = db.prepare(`
-      SELECT * FROM bills 
-      WHERE patient_name LIKE ? OR patient_mobile LIKE ? 
-      ORDER BY bill_date DESC LIMIT 50
-    `).all(`%${term}%`, `%${term}%`);
-    for (const bill of bills) {
-      bill.items = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(bill.id);
-    }
-    event.reply('bills-data', bills);
+    const term = typeof payload === 'string' ? payload : (payload && payload.term) || '';
+    const statusFilter = payload && typeof payload === 'object' ? payload.statusFilter : 'All';
+    const year = payload && typeof payload === 'object' ? payload.year : '';
+    const month = payload && typeof payload === 'object' ? payload.month : '';
+    event.reply('bills-data', fetchBills({ term, statusFilter, year, month }));
   } catch (err) {
     console.error("Failed to search bills:", err);
     event.reply('bills-data', []);
   }
 });
 
-ipcMain.on('delete-bill', (event, billId) => {
+ipcMain.on('delete-bill', (event, payload) => {
+  const billId = payload && typeof payload === 'object' ? payload.billId : payload;
+  const term = payload && typeof payload === 'object' ? payload.term : '';
+  const statusFilter = payload && typeof payload === 'object' ? payload.statusFilter : 'All';
+  const year = payload && typeof payload === 'object' ? payload.year : '';
+  const month = payload && typeof payload === 'object' ? payload.month : '';
   const executeTransaction = db.transaction(() => {
     const bill = db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
     const oldItems = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(billId);
@@ -653,26 +738,33 @@ ipcMain.on('delete-bill', (event, billId) => {
   });
   try {
     executeTransaction();
-    const bills = db.prepare('SELECT * FROM bills ORDER BY bill_date DESC LIMIT 100').all();
-    for (const bill of bills) {
-      bill.items = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(bill.id);
-    }
-    event.reply('bills-data', bills);
+    event.reply('bills-data', fetchBills({ term, statusFilter, year, month }));
   } catch (err) {
     console.error("Failed to delete bill:", err);
   }
 });
 
-ipcMain.on('toggle-bill-status', (event, { billId, status }) => {
+ipcMain.on('toggle-bill-status', (event, { billId, status, term = '', statusFilter = 'All', year = '', month = '' }) => {
   try {
     db.prepare('UPDATE bills SET payment_status = ? WHERE id = ?').run(status, billId);
-    const bills = db.prepare('SELECT * FROM bills ORDER BY bill_date DESC LIMIT 100').all();
-    for (const bill of bills) {
-      bill.items = db.prepare('SELECT * FROM bill_items WHERE bill_id = ?').all(bill.id);
-    }
-    event.reply('bills-data', bills);
+    event.reply('bills-data', fetchBills({ term, statusFilter, year, month }));
   } catch (err) {
     console.error("Failed to toggle bill status:", err);
+  }
+});
+
+const ALLOWED_PAYMENT_METHODS = new Set(['Cash', 'UPI', 'Card']);
+
+ipcMain.on('update-bill-method', (event, { billId, paymentMethod, term = '', statusFilter = 'All', year = '', month = '' }) => {
+  try {
+    if (!ALLOWED_PAYMENT_METHODS.has(paymentMethod)) {
+      console.warn('Rejected invalid payment method:', paymentMethod);
+      return;
+    }
+    db.prepare('UPDATE bills SET payment_method = ? WHERE id = ?').run(paymentMethod, billId);
+    event.reply('bills-data', fetchBills({ term, statusFilter, year, month }));
+  } catch (err) {
+    console.error("Failed to update bill payment method:", err);
   }
 });
 
@@ -689,7 +781,8 @@ function cleanupExpiredStock() {
       const dd = String(threeMonthsAgo.getDate()).padStart(2, '0');
       const limitDate = `${yyyy}-${mm}-${dd}`;
       
-      db.prepare("DELETE FROM inventory WHERE expiry_date IS NOT NULL AND expiry_date != '' AND expiry_date < ?").run(limitDate);
+      // Only match strict ISO YYYY-MM-DD expiry dates so malformed/legacy text can never delete valid stock
+      db.prepare("DELETE FROM inventory WHERE expiry_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND expiry_date < ?").run(limitDate);
     }
   } catch (err) {
     console.error("Failed to auto-delete expired inventory:", err);
@@ -744,10 +837,8 @@ ipcMain.on('get-inventory', (event) => {
 });
 
 ipcMain.on('delete-stock', (event, id) => {
-  const stmt = db.prepare('DELETE FROM inventory WHERE id = ?');
-  stmt.run(id);
-  const cleanAudit = db.prepare('DELETE FROM inventory_issues WHERE inventory_id = ?');
-  cleanAudit.run(id);
+  // Preserve inventory_issues rows to keep historical dispensing audit trails intact
+  db.prepare('DELETE FROM inventory WHERE id = ?').run(id);
 
   const rows = db.prepare('SELECT * FROM inventory ORDER BY id DESC').all();
   const issueLogs = db.prepare('SELECT * FROM inventory_issues ORDER BY issue_date DESC LIMIT 100').all();
@@ -760,11 +851,20 @@ ipcMain.on('get-settings', (event) => {
   event.reply('settings-data', rows);
 });
 
+const ALLOWED_EDITABLE_SETTINGS = new Set([
+  'auto_delete_expired',
+  'low_stock_threshold',
+  'expiry_days_threshold'
+]);
+
 ipcMain.on('save-settings', (event, config) => {
   const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
   const executeTransaction = db.transaction(() => {
-    for (const [key, val] of Object.entries(config)) {
-      stmt.run(key, val);
+    for (const [key, val] of Object.entries(config || {})) {
+      // Never allow settings updates to overwrite read-only pharmacy/legal identity fields
+      if (ALLOWED_EDITABLE_SETTINGS.has(key)) {
+        stmt.run(key, String(val));
+      }
     }
   });
   try {
@@ -831,12 +931,32 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
 });
 
+app.on('before-quit', () => {
+  try {
+    db.pragma('wal_checkpoint(TRUNCATE)');
+    db.close();
+  } catch (err) {
+    console.error('Failed to flush and close database cleanly:', err);
+  }
+});
+
 // --- ANALYTICS ---
 
-ipcMain.on('get-analytics-data', (event) => {
+ipcMain.on('get-analytics-data', (event, filterPayload) => {
   try {
     const todayStr = getISTDateTimeString().substring(0, 10);
     const thisMonthStr = todayStr.substring(0, 7);
+    const currentYear = todayStr.substring(0, 4);
+    const currentMonth = todayStr.substring(5, 7);
+
+    const requestedYear = filterPayload && /^\d{4}$/.test(String(filterPayload.year || ''))
+      ? String(filterPayload.year)
+      : currentYear;
+    const requestedMonthRaw = filterPayload && filterPayload.month != null
+      ? String(filterPayload.month).padStart(2, '0')
+      : currentMonth;
+    const requestedMonth = /^(0[1-9]|1[0-2])$/.test(requestedMonthRaw) ? requestedMonthRaw : currentMonth;
+    const selectedMonthStr = `${requestedYear}-${requestedMonth}`;
 
     // 1. Today's Revenue
     const todayRevenueRow = db.prepare(`
@@ -910,14 +1030,37 @@ ipcMain.on('get-analytics-data', (event) => {
       ORDER BY day ASC
     `).all(todayStr);
 
-    // 8. Monthly Revenue Trend (Last 6 months of paid bills)
-    const monthlyRevenue = db.prepare(`
-      SELECT strftime('%Y-%m', bill_date) as month, COUNT(*) as count, SUM(total) as total 
-      FROM bills 
-      WHERE payment_status = 'Paid' AND date(bill_date) >= date(?, '-6 months')
-      GROUP BY month 
+    // 8. Revenue Trends (7 days, 1 month daily, 3 / 6 / 12 months monthly)
+    const lastMonthRevenue = db.prepare(`
+      SELECT date(bill_date) as day, COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE payment_status = 'Paid' AND date(bill_date) >= date(?, '-29 days')
+      GROUP BY day
+      ORDER BY day ASC
+    `).all(todayStr);
+
+    const quarterlyRevenue = db.prepare(`
+      SELECT strftime('%Y-%m', bill_date) as month, COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE payment_status = 'Paid' AND strftime('%Y-%m', bill_date) >= strftime('%Y-%m', date(?, '-2 months'))
+      GROUP BY month
       ORDER BY month ASC
-      LIMIT 6
+    `).all(todayStr);
+
+    const monthlyRevenue = db.prepare(`
+      SELECT strftime('%Y-%m', bill_date) as month, COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE payment_status = 'Paid' AND strftime('%Y-%m', bill_date) >= strftime('%Y-%m', date(?, '-5 months'))
+      GROUP BY month
+      ORDER BY month ASC
+    `).all(todayStr);
+
+    const yearlyRevenue = db.prepare(`
+      SELECT strftime('%Y-%m', bill_date) as month, COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE payment_status = 'Paid' AND strftime('%Y-%m', bill_date) >= strftime('%Y-%m', date(?, '-11 months'))
+      GROUP BY month
+      ORDER BY month ASC
     `).all(todayStr);
 
     // 9. Top 5 Dispensed Medicines (High-moving stock)
@@ -999,8 +1142,130 @@ ipcMain.on('get-analytics-data', (event) => {
 
     const allTimeProfit = allTimeRevenue - allTimeCogs - allTimeExpenses;
 
+    // 13. Monthly Profit Breakdown (all months with paid bills or expenses)
+    const monthlyRevAll = db.prepare(`
+      SELECT strftime('%Y-%m', bill_date) as month, COUNT(*) as count, SUM(total) as revenue
+      FROM bills
+      WHERE payment_status = 'Paid' AND bill_date IS NOT NULL
+      GROUP BY month
+    `).all();
+
+    const monthlyCogsAll = db.prepare(`
+      SELECT strftime('%Y-%m', b.bill_date) as month, SUM(bi.qty * COALESCE(bi.buying_price, i.unit_price, 0)) as cogs
+      FROM bill_items bi
+      JOIN bills b ON bi.bill_id = b.id
+      LEFT JOIN inventory i ON bi.inventory_id = i.id
+      WHERE b.payment_status = 'Paid' AND b.bill_date IS NOT NULL
+      GROUP BY month
+    `).all();
+
+    const monthlyExpAll = db.prepare(`
+      SELECT strftime('%Y-%m', expense_date) as month, SUM(amount) as expenses
+      FROM expenses
+      WHERE expense_date IS NOT NULL
+      GROUP BY month
+    `).all();
+
+    const monthMap = new Map();
+    const ensureMonth = (m) => {
+      if (!monthMap.has(m)) {
+        monthMap.set(m, { month: m, count: 0, revenue: 0, cogs: 0, expenses: 0, profit: 0 });
+      }
+      return monthMap.get(m);
+    };
+
+    for (const r of monthlyRevAll) {
+      if (!r.month) continue;
+      const entry = ensureMonth(r.month);
+      entry.count = r.count || 0;
+      entry.revenue = r.revenue || 0;
+    }
+    for (const r of monthlyCogsAll) {
+      if (!r.month) continue;
+      ensureMonth(r.month).cogs = r.cogs || 0;
+    }
+    for (const r of monthlyExpAll) {
+      if (!r.month) continue;
+      ensureMonth(r.month).expenses = r.expenses || 0;
+    }
+
+    const monthlyProfit = Array.from(monthMap.values())
+      .map((entry) => ({
+        ...entry,
+        profit: entry.revenue - entry.cogs - entry.expenses
+      }))
+      .sort((a, b) => a.month.localeCompare(b.month));
+
+    const thisMonthProfitEntry = monthMap.get(thisMonthStr);
+    const thisMonthProfit = thisMonthProfitEntry
+      ? thisMonthProfitEntry.revenue - thisMonthProfitEntry.cogs - thisMonthProfitEntry.expenses
+      : 0;
+
+    // 14. Available Years & Selected Month Snapshot
+    const yearSet = new Set([currentYear, requestedYear]);
+    for (const m of monthMap.keys()) {
+      const y = m.substring(0, 4);
+      if (/^\d{4}$/.test(y)) yearSet.add(y);
+    }
+    const availableYears = Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+
+    const selRevRow = db.prepare(`
+      SELECT COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE strftime('%Y-%m', bill_date) = ? AND payment_status = 'Paid'
+    `).get(selectedMonthStr);
+    const selRevenue = selRevRow ? (selRevRow.total || 0) : 0;
+    const selBillsCount = selRevRow ? (selRevRow.count || 0) : 0;
+    const selAvgBillValue = selBillsCount > 0 ? selRevenue / selBillsCount : 0;
+
+    const selPaymentRows = db.prepare(`
+      SELECT payment_method, SUM(total) as total
+      FROM bills
+      WHERE strftime('%Y-%m', bill_date) = ? AND payment_status = 'Paid'
+      GROUP BY payment_method
+    `).all(selectedMonthStr);
+    let selCash = 0;
+    let selUpi = 0;
+    let selCard = 0;
+    selPaymentRows.forEach(row => {
+      if (row.payment_method === 'Cash') selCash += row.total || 0;
+      else if (row.payment_method === 'UPI / GPay' || row.payment_method === 'UPI' || row.payment_method === 'Online') selUpi += row.total || 0;
+      else if (row.payment_method === 'Card') selCard += row.total || 0;
+    });
+
+    const selUnpaidRow = db.prepare(`
+      SELECT COUNT(*) as count, SUM(total) as total
+      FROM bills
+      WHERE strftime('%Y-%m', bill_date) = ? AND payment_status = 'Unpaid'
+    `).get(selectedMonthStr);
+    const selUnpaidCount = selUnpaidRow ? (selUnpaidRow.count || 0) : 0;
+    const selUnpaidTotal = selUnpaidRow ? (selUnpaidRow.total || 0) : 0;
+
+    const selUniquePatientsRow = db.prepare(`
+      SELECT COUNT(DISTINCT patient_mobile) as count
+      FROM bills
+      WHERE strftime('%Y-%m', bill_date) = ? AND patient_mobile != ''
+    `).get(selectedMonthStr);
+    const selUniquePatients = selUniquePatientsRow ? (selUniquePatientsRow.count || 0) : 0;
+
+    const selProfitEntry = monthMap.get(selectedMonthStr);
+    const selCogs = selProfitEntry ? selProfitEntry.cogs : 0;
+    const selExpenses = selProfitEntry ? selProfitEntry.expenses : 0;
+    const selProfit = selRevenue - selCogs - selExpenses;
+
+    const selTopMedicines = db.prepare(`
+      SELECT bi.item_name, SUM(bi.qty) as total_qty
+      FROM bill_items bi
+      JOIN bills b ON bi.bill_id = b.id
+      WHERE strftime('%Y-%m', b.bill_date) = ? AND b.payment_status = 'Paid'
+      GROUP BY bi.item_name
+      ORDER BY total_qty DESC
+      LIMIT 5
+    `).all(selectedMonthStr);
+
     const payload = {
       todayProfit,
+      thisMonthProfit,
       allTimeProfit,
       todayRevenue,
       todayCash,
@@ -1014,6 +1279,32 @@ ipcMain.on('get-analytics-data', (event) => {
       avgBillValue,
       weeklyRevenue,
       monthlyRevenue,
+      revenueTrends: {
+        '7d': weeklyRevenue,
+        '1m': lastMonthRevenue,
+        '3m': quarterlyRevenue,
+        '6m': monthlyRevenue,
+        '12m': yearlyRevenue
+      },
+      monthlyProfit,
+      selectedMonth: selectedMonthStr,
+      availableYears,
+      selectedMonthStats: {
+        month: selectedMonthStr,
+        revenue: selRevenue,
+        cash: selCash,
+        upi: selUpi,
+        card: selCard,
+        billsCount: selBillsCount,
+        avgBillValue: selAvgBillValue,
+        unpaidCount: selUnpaidCount,
+        unpaidTotal: selUnpaidTotal,
+        uniquePatients: selUniquePatients,
+        cogs: selCogs,
+        expenses: selExpenses,
+        profit: selProfit,
+        topMedicines: selTopMedicines
+      },
       topMedicines,
       topStock,
       patientStats: {

@@ -74,7 +74,7 @@
     unsubscribes.push(
       ipcRenderer.on('bill-save-status', (event, response) => {
         if (response.success) {
-          showToast("Bill Generated successfully!");
+          showToast(response.updated ? `Bill INV-${response.id} updated successfully!` : "Bill Generated successfully!");
           ipcRenderer.send('get-bills');
           ipcRenderer.send('get-inventory'); // because stock might have decremented
           

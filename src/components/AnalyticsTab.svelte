@@ -5,14 +5,89 @@
 
   let revenueCanvas: HTMLCanvasElement;
   let medicinesCanvas: HTMLCanvasElement;
+  let monthlyProfitCanvas: HTMLCanvasElement;
 
   let revenueChart: Chart | null = null;
   let medicinesChart: Chart | null = null;
+  let monthlyProfitChart: Chart | null = null;
 
-  let trendMode: 'weekly' | 'monthly' = 'weekly';
+  const TREND_OPTIONS: { value: '7d' | '1m' | '3m' | '6m' | '12m'; label: string }[] = [
+    { value: '7d', label: '7 Days' },
+    { value: '1m', label: '1 Month' },
+    { value: '3m', label: '3 Months' },
+    { value: '6m', label: '6 Months' },
+    { value: '12m', label: '12 Months' }
+  ];
+
+  let trendMode: '7d' | '1m' | '3m' | '6m' | '12m' = '7d';
+
+  $: isDailyTrend = trendMode === '7d' || trendMode === '1m';
+  $: activeTrendRows = (() => {
+    const trends = $analyticsData?.revenueTrends;
+    if (trends && Array.isArray(trends[trendMode])) return trends[trendMode];
+    if (isDailyTrend) return $analyticsData?.weeklyRevenue || [];
+    return $analyticsData?.monthlyRevenue || [];
+  })();
+
+  const MONTHS = [
+    { value: '01', label: 'January' },
+    { value: '02', label: 'February' },
+    { value: '03', label: 'March' },
+    { value: '04', label: 'April' },
+    { value: '05', label: 'May' },
+    { value: '06', label: 'June' },
+    { value: '07', label: 'July' },
+    { value: '08', label: 'August' },
+    { value: '09', label: 'September' },
+    { value: '10', label: 'October' },
+    { value: '11', label: 'November' },
+    { value: '12', label: 'December' }
+  ];
+
+  const todayIST = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+  const defaultYear = todayIST.substring(0, 4);
+  const defaultMonth = todayIST.substring(5, 7);
+  let selectedYear = defaultYear;
+  let selectedMonth = defaultMonth;
+
+  $: availableYears = ($analyticsData?.availableYears && $analyticsData.availableYears.length > 0)
+    ? $analyticsData.availableYears
+    : [defaultYear];
+  $: isCurrentPeriod = selectedYear === defaultYear && selectedMonth === defaultMonth;
+  $: selectedStats = $analyticsData?.selectedMonthStats || null;
+
+  function fetchSelectedMonth() {
+    ipcRenderer.send('get-analytics-data', { year: selectedYear, month: selectedMonth });
+  }
+
+  function resetToCurrentMonth() {
+    selectedYear = defaultYear;
+    selectedMonth = defaultMonth;
+    fetchSelectedMonth();
+  }
+
+  function jumpToMonth(monthKey: string) {
+    if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return;
+    const [yyyy, mm] = monthKey.split('-');
+    selectedYear = yyyy;
+    selectedMonth = mm;
+    fetchSelectedMonth();
+  }
+
+  function formatCurrency(val: number | undefined): string {
+    const num = Number(val || 0);
+    return `${num < 0 ? '-₹' : '₹'}${Math.abs(num).toFixed(2)}`;
+  }
+
+  function formatMonthLabel(monthKey: string): string {
+    if (!monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) return monthKey || '--';
+    const [yyyy, mm] = monthKey.split('-');
+    const date = new Date(Number(yyyy), Number(mm) - 1, 1);
+    return date.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+  }
 
   // Watch analyticsData and trendMode changes to render/update charts
-  $: if ($analyticsData && trendMode && (revenueCanvas || medicinesCanvas)) {
+  $: if ($analyticsData && trendMode && (revenueCanvas || medicinesCanvas || monthlyProfitCanvas)) {
     setTimeout(renderCharts, 50); // slight delay to ensure canvases are in DOM
   }
 
@@ -27,15 +102,14 @@
 
       let labels: string[] = [];
       let data: number[] = [];
-      
-      if (trendMode === 'weekly') {
-        const weekly = $analyticsData.weeklyRevenue || [];
-        labels = weekly.map((d: any) => d.day);
-        data = weekly.map((d: any) => d.total);
+
+      const rows = activeTrendRows || [];
+      if (isDailyTrend) {
+        labels = rows.map((d: any) => d.day);
+        data = rows.map((d: any) => d.total);
       } else {
-        const monthly = $analyticsData.monthlyRevenue || [];
-        labels = monthly.map((d: any) => d.month);
-        data = monthly.map((d: any) => d.total);
+        labels = rows.map((d: any) => formatMonthLabel(d.month));
+        data = rows.map((d: any) => d.total);
       }
 
       revenueChart = new Chart(revenueCanvas, {
@@ -103,6 +177,49 @@
         }
       });
     }
+
+    // 3. Monthly Net Profit Chart (latest 12 months)
+    if (monthlyProfitCanvas) {
+      if (monthlyProfitChart) {
+        monthlyProfitChart.destroy();
+      }
+
+      const profitRows = ($analyticsData.monthlyProfit || []).slice(-12);
+      const labels = profitRows.map((p: any) => formatMonthLabel(p.month));
+      const data = profitRows.map((p: any) => p.profit);
+      const colors = profitRows.map((p: any) => (p.profit >= 0 ? '#10b981' : '#ef4444'));
+
+      monthlyProfitChart = new Chart(monthlyProfitCanvas, {
+        type: 'bar',
+        data: {
+          labels,
+          datasets: [{
+            label: 'Net Profit (₹)',
+            data,
+            backgroundColor: colors,
+            borderRadius: 6
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: {
+            legend: { display: false }
+          },
+          scales: {
+            y: {
+              beginAtZero: true,
+              ticks: {
+                callback: (val) => {
+                  const n = Number(val);
+                  return (n < 0 ? '-₹' : '₹') + Math.abs(n);
+                }
+              }
+            }
+          }
+        }
+      });
+    }
   }
 
   function getExpiryBadgeClass(expiryDate: string | undefined) {
@@ -136,12 +253,13 @@
   }
 
   onMount(() => {
-    ipcRenderer.send('get-analytics-data');
+    fetchSelectedMonth();
   });
 
   onDestroy(() => {
     if (revenueChart) revenueChart.destroy();
     if (medicinesChart) medicinesChart.destroy();
+    if (monthlyProfitChart) monthlyProfitChart.destroy();
   });
 </script>
 
@@ -201,30 +319,128 @@
           </div>
           <div class="card kpi-card">
               <div class="kpi-label">TODAY'S PROFIT</div>
-              <div class="kpi-value" style="color: #10b981;">
-                  ₹{($analyticsData.todayProfit || 0).toFixed(2)}
+              <div class="kpi-value" style="color: {($analyticsData.todayProfit || 0) >= 0 ? '#10b981' : 'var(--danger)'};">
+                  {formatCurrency($analyticsData.todayProfit)}
               </div>
               <div class="kpi-subtext">Net of COGS and expenses</div>
           </div>
           <div class="card kpi-card">
+              <div class="kpi-label">THIS MONTH'S PROFIT</div>
+              <div class="kpi-value" style="color: {($analyticsData.thisMonthProfit || 0) >= 0 ? '#10b981' : 'var(--danger)'};">
+                  {formatCurrency($analyticsData.thisMonthProfit)}
+              </div>
+              <div class="kpi-subtext">Net profit this month</div>
+          </div>
+          <div class="card kpi-card">
               <div class="kpi-label">ALL-TIME PROFIT</div>
-              <div class="kpi-value" style="color: #059669;">
-                  ₹{($analyticsData.allTimeProfit || 0).toFixed(2)}
+              <div class="kpi-value" style="color: {($analyticsData.allTimeProfit || 0) >= 0 ? '#059669' : 'var(--danger)'};">
+                  {formatCurrency($analyticsData.allTimeProfit)}
               </div>
               <div class="kpi-subtext">Net of COGS and expenses</div>
           </div>
+      </div>
+
+      <!-- Selected Month Snapshot with Year & Month Picker -->
+      <div class="card" id="selected-month-section" style="margin-top: 25px; padding: 20px; border-radius: 12px; border: 1px solid var(--border); background: var(--card-bg);">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
+              <div>
+                  <h3 style="margin: 0; font-family: 'Outfit', sans-serif; font-size: 16px;">
+                      Monthly Summary — {formatMonthLabel(`${selectedYear}-${selectedMonth}`)}
+                  </h3>
+                  <div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">
+                      Select any year and month to inspect sales, profit, dues, and top medicines
+                  </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <select id="analytics-month-select" bind:value={selectedMonth} on:change={fetchSelectedMonth} style="width: auto; min-width: 130px; padding: 6px 10px; font-size: 13px; border-radius: 6px;">
+                      {#each MONTHS as m}
+                          <option value={m.value}>{m.label}</option>
+                      {/each}
+                  </select>
+                  <select id="analytics-year-select" bind:value={selectedYear} on:change={fetchSelectedMonth} style="width: auto; min-width: 90px; padding: 6px 10px; font-size: 13px; border-radius: 6px;">
+                      {#each availableYears as yr}
+                          <option value={yr}>{yr}</option>
+                      {/each}
+                  </select>
+                  {#if !isCurrentPeriod}
+                      <button type="button" class="btn-secondary" on:click={resetToCurrentMonth} style="padding: 6px 12px; font-size: 12px;">
+                          This Month
+                      </button>
+                  {/if}
+              </div>
+          </div>
+
+          {#if selectedStats}
+              <div class="kpi-grid">
+                  <div class="card kpi-card" style="box-shadow: none;">
+                      <div class="kpi-label">SALES ({formatMonthLabel(selectedStats.month).toUpperCase()})</div>
+                      <div class="kpi-value" style="color: var(--primary);">
+                          {formatCurrency(selectedStats.revenue)}
+                      </div>
+                      <div class="kpi-subtext" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px;">
+                          <span>Cash: {formatCurrency(selectedStats.cash)}</span>
+                          <span>UPI: {formatCurrency(selectedStats.upi)}</span>
+                          <span>Card: {formatCurrency(selectedStats.card)}</span>
+                      </div>
+                  </div>
+                  <div class="card kpi-card" style="box-shadow: none;">
+                      <div class="kpi-label">NET PROFIT ({formatMonthLabel(selectedStats.month).toUpperCase()})</div>
+                      <div class="kpi-value" style="color: {selectedStats.profit >= 0 ? 'var(--success)' : 'var(--danger)'};">
+                          {formatCurrency(selectedStats.profit)}
+                      </div>
+                      <div class="kpi-subtext">
+                          COGS: {formatCurrency(selectedStats.cogs)} • Exp: {formatCurrency(selectedStats.expenses)}
+                      </div>
+                  </div>
+                  <div class="card kpi-card" style="box-shadow: none;">
+                      <div class="kpi-label">PAID BILLS / AVG</div>
+                      <div class="kpi-value" style="color: #ec4899;">
+                          {selectedStats.billsCount}
+                      </div>
+                      <div class="kpi-subtext">Avg bill: {formatCurrency(selectedStats.avgBillValue)}</div>
+                  </div>
+                  <div class="card kpi-card" style="box-shadow: none;">
+                      <div class="kpi-label">CUSTOMERS</div>
+                      <div class="kpi-value" style="color: #a855f7;">
+                          {selectedStats.uniquePatients}
+                      </div>
+                      <div class="kpi-subtext">Unique customers this period</div>
+                  </div>
+                  <div class="card kpi-card" style="box-shadow: none;">
+                      <div class="kpi-label">UNPAID DUES (MONTH)</div>
+                      <div class="kpi-value" style="color: var(--warn);">
+                          {formatCurrency(selectedStats.unpaidTotal)}
+                      </div>
+                      <div class="kpi-subtext">{selectedStats.unpaidCount} unpaid bill{selectedStats.unpaidCount === 1 ? '' : 's'}</div>
+                  </div>
+              </div>
+
+              {#if (selectedStats.topMedicines || []).length > 0}
+                  <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+                      <span style="font-size: 11px; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px;">Top Sold:</span>
+                      {#each selectedStats.topMedicines as med}
+                          <span style="font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--surface-bg); border: 1px solid var(--border);">
+                              {med.item_name} <strong>({med.total_qty})</strong>
+                          </span>
+                      {/each}
+                  </div>
+              {/if}
+          {/if}
       </div>
 
       <!-- Charts Grid -->
       <div class="charts-grid" style="margin-top: 25px;">
           
           <!-- 1. Revenue Trends & Detail Table -->
-          <div class="card chart-card" style="grid-column: span 3;">
-              <div class="chart-header">
+          <div class="card chart-card" style="grid-column: span 3;" id="revenue-trends-section">
+              <div class="chart-header" style="flex-wrap: wrap; gap: 10px;">
                   <h3>Revenue Trends</h3>
-                  <div class="toggle-buttons">
-                      <button class:active={trendMode === 'weekly'} on:click={() => trendMode = 'weekly'}>7 Days</button>
-                      <button class:active={trendMode === 'monthly'} on:click={() => trendMode = 'monthly'}>6 Months</button>
+                  <div class="toggle-buttons" role="group" aria-label="Revenue trend range">
+                      {#each TREND_OPTIONS as opt}
+                          <button type="button" class:active={trendMode === opt.value} on:click={() => trendMode = opt.value}>
+                              {opt.label}
+                          </button>
+                      {/each}
                   </div>
               </div>
               <div class="chart-container" style="height: 220px;">
@@ -243,9 +459,9 @@
                                   <th style="padding: 6px 0; text-align: right;">Total Paid</th>
                               </tr>
                           </thead>
-                          <tbody>
-                              {#if trendMode === 'weekly'}
-                                {#each ($analyticsData.weeklyRevenue || []).slice().reverse() as entry}
+                          <tbody id="revenue-trends-table-body">
+                              {#if isDailyTrend}
+                                {#each activeTrendRows.slice().reverse() as entry}
                                   <tr style="border-bottom: 1px dashed var(--border);">
                                       <td style="padding: 8px 0; font-weight: 500;">{entry.day}</td>
                                       <td style="padding: 8px 0; text-align: center;">{entry.count}</td>
@@ -253,13 +469,18 @@
                                   </tr>
                                 {/each}
                               {:else}
-                                {#each ($analyticsData.monthlyRevenue || []).slice().reverse() as entry}
-                                  <tr style="border-bottom: 1px dashed var(--border);">
-                                      <td style="padding: 8px 0; font-weight: 500;">{entry.month}</td>
+                                {#each activeTrendRows.slice().reverse() as entry}
+                                  <tr style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
+                                      <td style="padding: 8px 0; font-weight: 500;">{formatMonthLabel(entry.month)}</td>
                                       <td style="padding: 8px 0; text-align: center;">{entry.count}</td>
                                       <td style="padding: 8px 0; text-align: right; font-weight: bold; color: var(--success);">₹{entry.total.toFixed(2)}</td>
                                   </tr>
                                 {/each}
+                              {/if}
+                              {#if activeTrendRows.length === 0}
+                                <tr>
+                                    <td colspan="3" style="text-align: center; color: var(--text-muted); padding: 16px;">No paid bills in this range.</td>
+                                </tr>
                               {/if}
                           </tbody>
                       </table>
@@ -268,6 +489,50 @@
           </div>
 
 
+
+          <!-- 2. Monthly Profit Breakdown -->
+          <div class="card chart-card" style="grid-column: span 3;" id="monthly-profit-section">
+              <div class="chart-header">
+                  <h3>Profit per Month</h3>
+              </div>
+              <div class="chart-container" style="height: 220px;">
+                  <canvas bind:this={monthlyProfitCanvas} id="monthly-profit-chart-canvas"></canvas>
+              </div>
+
+              <div style="margin-top: 20px; border-top: 1px solid var(--border); padding-top: 15px; overflow-x: auto;">
+                  <table style="width: 100%; border-collapse: collapse; font-size: 12px; min-width: 520px;">
+                      <thead>
+                          <tr style="border-bottom: 2px solid var(--border); color: var(--text-muted); text-align: left;">
+                              <th style="padding: 8px 6px;">Month</th>
+                              <th style="padding: 8px 6px; text-align: center;">Paid Bills</th>
+                              <th style="padding: 8px 6px; text-align: right;">Revenue</th>
+                              <th style="padding: 8px 6px; text-align: right;">COGS</th>
+                              <th style="padding: 8px 6px; text-align: right;">Expenses</th>
+                              <th style="padding: 8px 6px; text-align: right;">Net Profit</th>
+                          </tr>
+                      </thead>
+                      <tbody id="monthly-profit-table-body">
+                          {#each ($analyticsData.monthlyProfit || []).slice().reverse() as entry}
+                            <tr style="border-bottom: 1px dashed var(--border); cursor: pointer;" title="Click to view this month" on:click={() => jumpToMonth(entry.month)}>
+                                <td style="padding: 8px 6px; font-weight: 600;">{formatMonthLabel(entry.month)}</td>
+                                <td style="padding: 8px 6px; text-align: center;">{entry.count}</td>
+                                <td style="padding: 8px 6px; text-align: right;">{formatCurrency(entry.revenue)}</td>
+                                <td style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.cogs)}</td>
+                                <td style="padding: 8px 6px; text-align: right; color: var(--text-muted);">{formatCurrency(entry.expenses)}</td>
+                                <td style="padding: 8px 6px; text-align: right; font-weight: 700; color: {entry.profit >= 0 ? 'var(--success)' : 'var(--danger)'};">
+                                    {formatCurrency(entry.profit)}
+                                </td>
+                            </tr>
+                          {/each}
+                          {#if ($analyticsData.monthlyProfit || []).length === 0}
+                            <tr>
+                                <td colspan="6" style="text-align: center; color: var(--text-muted); padding: 20px;">No monthly profit data yet.</td>
+                            </tr>
+                          {/if}
+                      </tbody>
+                  </table>
+              </div>
+          </div>
 
           <!-- 3. Top Moving Medicines -->
           <div class="card chart-card" style="grid-column: span 3;">

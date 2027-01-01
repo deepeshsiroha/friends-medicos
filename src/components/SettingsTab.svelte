@@ -22,17 +22,14 @@
   }
 
   function submitSettings() {
-    // Removed pharmacyName requirement so users can save address freely
+    const parsedLowStock = Math.max(0, parseInt(String(lowStockThreshold), 10) || 0);
+    const parsedExpiryDays = Math.max(0, parseInt(String(expiryDaysThreshold), 10) || 0);
 
+    // Only persist editable inventory & alert settings; never overwrite read-only pharmacy/legal fields
     const config = {
-      pharmacy_name: pharmacyName.trim(),
-      pharmacy_address: pharmacyAddress.trim(),
-      pharmacy_contact: pharmacyContact.trim(),
-      pharmacy_gstin: pharmacyGstin.trim(),
-      pharmacy_license: pharmacyLicense.trim(),
       auto_delete_expired: autoDeleteExpired ? 'true' : 'false',
-      low_stock_threshold: lowStockThreshold.toString(),
-      expiry_days_threshold: expiryDaysThreshold.toString()
+      low_stock_threshold: String(parsedLowStock),
+      expiry_days_threshold: String(parsedExpiryDays)
     };
 
     ipcRenderer.send('save-settings', config);
